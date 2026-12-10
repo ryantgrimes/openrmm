@@ -73,6 +73,14 @@ type SoftwareApp struct {
 	OS []string `json:"os"`
 	// Versions is ordered highest first (see compareVersions).
 	Versions []SoftwareVersion `json:"versions"`
+	// Channels says how it is kept current: the package managers that manage it
+	// on the devices that have it, from their last package scans (see
+	// store_packages.go). Empty when no package manager knows it.
+	Channels []SoftwareChannel `json:"channels,omitempty"`
+	// Outdated is how many devices a package manager offers a newer version to.
+	Outdated int `json:"outdated,omitempty"`
+	// InstallableOn lists the OSes the package library can install it on.
+	InstallableOn []string `json:"installable_on,omitempty"`
 }
 
 // SoftwareCoverage says how much of the fleet a catalog was built from. A
@@ -146,6 +154,9 @@ func (s *Store) SoftwareCatalog(ctx context.Context, f ReportFilter) (SoftwareCa
 		FROM agents a` + reportJoins + `
 		LEFT JOIN inventory inv ON inv.agent_id = a.id` + where
 	if err := s.pool.QueryRow(ctx, coverage, args...).Scan(&out.Coverage.Devices, &out.Coverage.Reporting); err != nil {
+		return out, err
+	}
+	if err := s.attachLifecycle(ctx, f, out.Apps); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -290,6 +301,11 @@ type SoftwareInstall struct {
 	// from. An offline device keeps its last snapshot, so an old time here means
 	// the row describes the machine as it was then.
 	CollectedAt *time.Time `json:"collected_at"`
+	// Manager and PackageID name the package manager that manages it on this
+	// device, and Available the newer version it offers; empty when none does.
+	Manager   string `json:"manager,omitempty"`
+	PackageID string `json:"package_id,omitempty"`
+	Available string `json:"available,omitempty"`
 }
 
 // SoftwareRef names what SoftwareInstalls looks up.
@@ -350,5 +366,8 @@ func (s *Store) SoftwareInstalls(ctx context.Context, f ReportFilter, ref Softwa
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.attachInstallPackages(ctx, ref.Name, out)
 }

@@ -598,6 +598,25 @@ const api = {
     if (publisher != null) query.set('publisher', publisher);
     return GET('/api/software/installs?' + query.toString());
   },
+  // Software lifecycle (docs/27-software-lifecycle.md). A name and a publisher
+  // name one application; an empty publisher is sent as it is.
+  softwareLibrary({ name, publisher }) {
+    return GET('/api/software/library?' + new URLSearchParams({ name, publisher: publisher || '' }).toString());
+  },
+  setSoftwareLibrary(pkg) { return PUT('/api/software/library', pkg); },
+  deleteSoftwareLibrary({ name, publisher, os }) {
+    return DELETE('/api/software/library?' + new URLSearchParams({ name, publisher: publisher || '', os }).toString());
+  },
+  softwareMissing({ name, publisher, ...rest }) {
+    const query = new URLSearchParams(qs(rest).slice(1));
+    query.set('name', name);
+    query.set('publisher', publisher || '');
+    return GET('/api/software/missing?' + query.toString());
+  },
+  installSoftware({ name, publisher, deviceIds }) {
+    return POST('/api/software/install', { name, publisher: publisher || '', device_ids: deviceIds });
+  },
+  scanSoftware(deviceIds) { return POST('/api/software/scan', { device_ids: deviceIds }); },
 
   /* ---- patch management ---- */
   devicePatches(id) { return GET('/api/devices/' + id + '/patches'); },

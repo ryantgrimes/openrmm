@@ -65,7 +65,8 @@ function ComplianceBadge({ s }) {
   return <span className={cx('inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11.5px] font-medium', COMPLIANCE_STYLE[key])}>{t('comp.' + key)}</span>;
 }
 
-const PATCH_CLASSES = ['security', 'critical', 'important', 'moderate', 'optional', 'other'];
+// application: updates to installed applications, from the software scan.
+const PATCH_CLASSES = ['security', 'critical', 'important', 'moderate', 'optional', 'application', 'other'];
 // Sunday first, the index the server stores; names come from weekdayShort().
 const WEEKDAY_INDEXES = [0, 1, 2, 3, 4, 5, 6];
 

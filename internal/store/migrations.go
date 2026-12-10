@@ -171,6 +171,9 @@ var migrationV46SQL string
 //go:embed migrations/047_job_task_timeout.sql
 var migrationV47SQL string
 
+//go:embed migrations/048_software_lifecycle.sql
+var migrationV48SQL string
+
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
 	{version: 2, name: "pending_totp_secret", sql: migrationV2SQL},
@@ -219,6 +222,7 @@ var migrations = []migration{
 	{version: 45, name: "task_last_run_index", sql: migrationV45SQL},
 	{version: 46, name: "macos_device_name", sql: migrationV46SQL},
 	{version: 47, name: "job_task_timeout", sql: migrationV47SQL},
+	{version: 48, name: "software_lifecycle", sql: migrationV48SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

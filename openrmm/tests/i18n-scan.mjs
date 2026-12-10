@@ -21,6 +21,7 @@ const SAME_EVERYWHERE = new Set([
   'Windows', 'macOS', 'Linux', 'PowerShell', 'bash', 'sh', 'cmd', 'python', 'powershell', 'zsh',
   'Ctrl+Alt+Delete', '⌘⌥Esc', 'OpenAI', 'Anthropic', 'Ollama', 'Entra', 'Okta', 'Google', 'Microsoft',
   'SN', 'Slack', 'Teams', 'Discord', 'Telegram', 'webhook', 'Webhook', 'cron', 'UTC', 'TOTP', 'QR', 'HTTP', 'HTTPS',
+  'Homebrew', 'winget', 'Microsoft Store', 'apt', 'dnf',
 ]);
 
 export function stripComments(src) {

@@ -100,15 +100,13 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			return err
 		}
 	}
-	// Patches the device no longer reports are gone (installed elsewhere / removed).
-	if len(seen) > 0 {
-		if _, err := tx.Exec(ctx, `DELETE FROM agent_patches WHERE agent_id=$1 AND patch_id <> ALL($2)`, agentID, seen); err != nil {
-			return err
-		}
-	} else {
-		if _, err := tx.Exec(ctx, `DELETE FROM agent_patches WHERE agent_id=$1`, agentID); err != nil {
-			return err
-		}
+	// Patches the device no longer reports are gone (installed elsewhere /
+	// removed). Application updates are not the agent's to report: a package
+	// scan adds and withdraws them (ReplaceDevicePackages).
+	if _, err := tx.Exec(ctx, `DELETE FROM agent_patches ap USING patches p
+		WHERE ap.agent_id=$1 AND p.id=ap.patch_id AND p.identifier NOT LIKE '`+appPatchPrefix+`%' AND ap.patch_id <> ALL($2)`,
+		agentID, seen); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE agents SET last_patch_scan=now() WHERE id=$1`, agentID); err != nil {
 		return err
@@ -119,7 +117,7 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 func normalizeClass(c string) string {
 	switch c {
 	case models.PatchClassSecurity, models.PatchClassCritical, models.PatchClassImportant,
-		models.PatchClassModerate, models.PatchClassOptional:
+		models.PatchClassModerate, models.PatchClassOptional, models.PatchClassApplication:
 		return c
 	default:
 		return models.PatchClassOther

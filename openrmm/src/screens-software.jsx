@@ -1,7 +1,16 @@
 /* screens-software.jsx — Software: the fleet read by application instead of by
    machine. One row per application, with how many devices have it and on which
-   versions; opening a row lists those devices. Read-only: the server builds the
-   catalog from each device's latest inventory, inside the caller's access scope. */
+   versions; opening a row lists those devices. The server builds the catalog
+   from each device's latest inventory, inside the caller's access scope.
+   A daily package scan adds how each application is kept current (the package
+   manager that owns it and the updates it offers, which patch policies approve
+   like any other patch) and how it is installed where it is missing. */
+
+// Package managers by the names their users know them by. Product names, the
+// same in every language.
+const SOFTWARE_MANAGERS = { winget: 'winget', msstore: 'Microsoft Store', 'brew-cask': 'Homebrew', apt: 'apt', dnf: 'dnf' };
+// The managers an install source can name, and the system each installs on.
+const SOFTWARE_SOURCE_MANAGERS = [['winget', 'windows'], ['brew-cask', 'darwin'], ['apt', 'linux'], ['dnf', 'linux']];
 
 // A catalog row is one name, one publisher and one kind; the server never
 // returns two rows that agree on all three.
@@ -26,10 +35,11 @@ function softwareFamilies(app) {
 // softwareMatches is the row filters of the screen. They choose which entries
 // are listed and never change a count: the device numbers stay those of the
 // selected client or site, whatever is typed in the search box.
-function softwareMatches(app, { needle, os, multiple }) {
+function softwareMatches(app, { needle, os, multiple, updates }) {
   if (needle && !(app.name.toLowerCase().includes(needle) || (app.publisher || '').toLowerCase().includes(needle))) return false;
   if (os && os !== 'all' && !softwareFamilies(app).includes(os)) return false;
   if (multiple && softwareKnownVersions(app).length < 2) return false;
+  if (updates && !(app.outdated > 0)) return false;
   return true;
 }
 
@@ -81,6 +91,131 @@ function softwareInstallsCSV(app, rows) {
     r.client, r.site, r.department, window.osLabel(r.os), r.status, r.collected_at || '']));
 }
 
+// SoftwareLifecycle is the part of the drawer that looks forward: how the
+// application is kept current on the devices that have it, where it comes
+// from, and installing it on the devices that lack it. An install is proposed,
+// never run: it waits for approval like any job somebody else could have asked
+// for.
+function SoftwareLifecycle({ app, scope }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const canManage = can('patches.manage');
+  const canInstall = can('jobs.create');
+  const channels = app.channels || [];
+  const libraryQ = useQuery(['software-library', softwareKey(app)], () => api.softwareLibrary({ name: app.name, publisher: app.publisher }));
+  const missingQ = useQuery(['software-missing', softwareKey(app), scope.scope || '', scope.id || ''],
+    () => api.softwareMissing({ name: app.name, publisher: app.publisher, ...scope }), { invalidateOn: ['devices', 'org'] });
+  const library = libraryQ.data?.packages || [];
+  const missing = missingQ.data?.devices || [];
+  const [editing, setEditing] = useState(null); // { manager, package_id } while the form is open
+  const [confirming, setConfirming] = useState(false);
+  const [save, saving] = useMutation((pkg) => api.setSoftwareLibrary(pkg));
+  const [install, installing] = useMutation((ids) => api.installSoftware({ name: app.name, publisher: app.publisher, deviceIds: ids }));
+
+  const submitSource = async (e) => {
+    e.preventDefault();
+    try {
+      await save({ name: app.name, publisher: app.publisher || '', manager: editing.manager, package_id: editing.package_id.trim() });
+      setEditing(null);
+      toast?.success?.(t('software.library.saved'));
+      libraryQ.refetch(); missingQ.refetch();
+    } catch (err) { toast?.error?.(t('software.library.failed'), err.message); }
+  };
+  const removeSource = async (pkg) => {
+    try {
+      await api.deleteSoftwareLibrary({ name: app.name, publisher: app.publisher, os: pkg.os });
+      toast?.success?.(t('software.library.removed'));
+      libraryQ.refetch(); missingQ.refetch();
+    } catch (err) { toast?.error?.(t('software.library.failed'), err.message); }
+  };
+  const proposeInstall = async () => {
+    try {
+      const plan = await install(missing.map((d) => d.device_id));
+      toast?.success?.(tn('software.missing.proposed', plan.jobs || 0), t('software.missing.proposedHint'));
+      missingQ.refetch();
+    } catch (err) { toast?.error?.(t('software.missing.failed'), err.message); }
+  };
+  const heading = (label) => <h3 className="text-[12px] font-semibold uppercase tracking-wide text-faint mb-2">{label}</h3>;
+
+  return (
+    <div className="mb-5 space-y-5">
+      <section>
+        {heading(t('software.channels.title'))}
+        {channels.length ? (
+          <div className="rounded-xl border border-line bg-card divide-y divide-line">
+            {channels.map((c) => (
+              <div key={c.manager + '\u0000' + c.package_id} className="flex items-center gap-3 px-3 py-2">
+                <span className="w-[112px] shrink-0 text-[12.5px] text-ink">{SOFTWARE_MANAGERS[c.manager] || c.manager}</span>
+                <span className="flex-1 min-w-0 truncate mono text-[12px] text-muted" title={c.package_id}>{c.package_id}</span>
+                <span className="shrink-0 text-[12px] text-muted tabular">{tn('bulk.devices', c.devices)}</span>
+                {c.outdated > 0
+                  ? <span className="shrink-0 rounded-md bg-brandsoft text-brandhi text-[11px] font-medium px-1.5 py-0.5" title={c.latest ? t('software.updateTo', { version: c.latest }) : undefined}>{tn('software.channels.outdated', c.outdated)}</span>
+                  : <span className="shrink-0 text-[11.5px] text-ok">{t('software.channels.current')}</span>}
+              </div>
+            ))}
+          </div>
+        ) : <p className="text-[12.5px] text-muted">{t('software.channels.none')}</p>}
+        {app.outdated > 0 && <p className="text-[11.5px] text-faint mt-2">{t('software.channels.policyHint')}</p>}
+      </section>
+
+      <section>
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wide text-faint">{t('software.library.title')}</h3>
+          {canManage && !editing && <Button size="sm" variant="ghost" icon="plus" onClick={() => setEditing({ manager: 'winget', package_id: '' })}>{t('software.library.add')}</Button>}
+        </div>
+        {libraryQ.loading ? <Skeleton className="h-7 w-full" /> : library.length ? (
+          <div className="rounded-xl border border-line bg-card divide-y divide-line">
+            {library.map((pkg) => (
+              <div key={pkg.os} className="flex items-center gap-3 px-3 py-2">
+                <OsIcon os={pkg.os} size={14} className="text-faint shrink-0" />
+                <span className="w-[96px] shrink-0 text-[12.5px] text-ink">{SOFTWARE_MANAGERS[pkg.manager] || pkg.manager}</span>
+                <span className="flex-1 min-w-0 truncate mono text-[12px] text-muted" title={pkg.package_id}>{pkg.package_id}</span>
+                <span className="shrink-0 text-[11.5px] text-faint hidden sm:inline">{pkg.source === 'manual' ? t('software.library.setBy', { name: pkg.updated_by || '—' }) : t('software.library.learned')}</span>
+                {canManage && <>
+                  <Button size="sm" variant="ghost" onClick={() => setEditing({ manager: pkg.manager, package_id: pkg.package_id })}>{t('action.edit')}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => removeSource(pkg)}>{t('action.remove')}</Button>
+                </>}
+              </div>
+            ))}
+          </div>
+        ) : !editing && <p className="text-[12.5px] text-muted">{t('software.library.none')}</p>}
+        {editing && (
+          <form onSubmit={submitSource} className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-card p-2.5">
+            <Select aria-label={t('software.library.manager')} value={editing.manager} onChange={(e) => setEditing({ ...editing, manager: e.target.value })} className="w-auto min-w-[150px]">
+              {SOFTWARE_SOURCE_MANAGERS.map(([m, os]) => <option key={m} value={m}>{SOFTWARE_MANAGERS[m] + ' · ' + window.osLabel(os)}</option>)}
+            </Select>
+            <input aria-label={t('software.library.packageId')} placeholder={t('software.library.packageId')} value={editing.package_id}
+              onChange={(e) => setEditing({ ...editing, package_id: e.target.value })} className={cx(inputCls, 'flex-1 min-w-[180px] mono')} autoFocus />
+            <Button size="sm" variant="ghost" type="button" onClick={() => setEditing(null)}>{t('action.cancel')}</Button>
+            <Button size="sm" type="submit" disabled={saving || !editing.package_id.trim()}>{t('action.save')}</Button>
+          </form>
+        )}
+      </section>
+
+      <section>
+        {heading(t('software.missing.title'))}
+        {missingQ.loading ? <Skeleton className="h-7 w-full" /> : missingQ.error ? (
+          <p className="text-[12.5px] text-bad">{missingQ.error.message}</p>
+        ) : !library.length ? (
+          <p className="text-[12.5px] text-muted">{t('software.missing.noSource')}</p>
+        ) : missing.length ? (
+          <div className="rounded-xl border border-line bg-card px-3 py-2.5 flex items-center gap-3">
+            <div className="flex-1 min-w-0">
+              <div className="text-[13px] text-ink">{tn('software.missing.count', missing.length)}</div>
+              <div className="text-[11.5px] text-faint truncate" title={missing.map((d) => d.hostname).join(', ')}>{missing.slice(0, 6).map((d) => d.hostname).join(', ')}{missing.length > 6 ? '…' : ''}</div>
+            </div>
+            {canInstall && <Button size="sm" icon="download" disabled={installing} onClick={() => setConfirming(true)}>{t('software.missing.install')}</Button>}
+          </div>
+        ) : <p className="text-[12.5px] text-muted">{t('software.missing.none')}</p>}
+      </section>
+
+      <ConfirmDialog open={confirming} onClose={() => setConfirming(false)} onConfirm={proposeInstall}
+        title={t('software.missing.confirmTitle', { name: app.name })}
+        body={tn('software.missing.confirmBody', missing.length)} confirmLabel={t('software.missing.install')} />
+    </div>
+  );
+}
+
 // SoftwareDetail lists the devices behind one catalog row. It is mounted once
 // per row (the screen keys it), so its query and its version filter start clean
 // for each application. hidden takes the drawer off screen without unmounting
@@ -128,6 +263,7 @@ function SoftwareDetail({ app, scope, hidden, onClose, onOpenDevice }) {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto scroll-area px-5 py-4">
+        <SoftwareLifecycle app={app} scope={scope} />
         {/* Versions come from the row that was clicked, so they are on screen
             before the device list has loaded. Each one narrows that list. */}
         <div className="flex items-center justify-between gap-3 mb-2">
@@ -200,7 +336,10 @@ function SoftwareDetail({ app, scope, hidden, onClose, onOpenDevice }) {
                         {place && <div className="lg:hidden text-[11.5px] text-muted truncate ps-[22px]">{place}</div>}
                         {r.description && <div className="text-[11.5px] text-faint truncate ps-[22px]">{r.description}</div>}
                       </td>
-                      <td className={cx('px-3 py-2 hidden sm:table-cell text-[12px] truncate', r.version ? 'mono text-muted' : 'text-faint')} title={r.version}>{softwareVersionLabel(r.version)}</td>
+                      <td className={cx('px-3 py-2 hidden sm:table-cell text-[12px] truncate', r.version ? 'mono text-muted' : 'text-faint')} title={r.version}>
+                        {softwareVersionLabel(r.version)}
+                        {r.available && <span className="block truncate font-sans text-[11px] text-brandhi" title={r.available}>{t('software.updateTo', { version: r.available })}</span>}
+                      </td>
                       <td className="px-3 py-2 hidden lg:table-cell text-[12.5px] text-muted truncate" title={place}>{place || <span className="text-faint">—</span>}</td>
                       <td className="px-3 py-2"><StatusPill status={r.status} size="sm" /></td>
                       <td className="px-3 py-2 hidden md:table-cell text-right text-[12px] text-muted tabular truncate" title={fmtTime(r.collected_at)}>{timeAgo(r.collected_at)}</td>
@@ -270,7 +409,7 @@ function SoftwareScreen({ navigate }) {
   // is installed there".
   const silent = coverage ? Math.max(0, coverage.devices - coverage.reporting) : 0;
   const needle = q.trim().toLowerCase();
-  const filtered = sortSoftware(apps.filter((app) => softwareMatches(app, { needle, os: osF, multiple: versionsF === 'multiple' })), sort.key, sort.dir);
+  const filtered = sortSoftware(apps.filter((app) => softwareMatches(app, { needle, os: osF, multiple: versionsF === 'multiple', updates: versionsF === 'updates' })), sort.key, sort.dir);
   // Components are counted for the scope even while only applications are
   // listed, which is how an empty list can say where the rest went.
   const componentsAside = kind === 'application' ? counts.component || 0 : 0;
@@ -332,6 +471,7 @@ function SoftwareScreen({ navigate }) {
           <Select aria-label={t('software.col.versions')} value={versionsF} onChange={(e) => setVersionsF(e.target.value)} className="w-auto min-w-[150px]">
             <option value="all">{t('software.filter.anyVersions')}</option>
             <option value="multiple">{t('software.filter.multipleVersions')}</option>
+            <option value="updates">{t('software.filter.updatesAvailable')}</option>
           </Select>
           {canSeeOrg && (
             <Select aria-label={t('devices.col.client')} value={clientId} onChange={(e) => { setClientId(e.target.value); setSiteId(''); }} className="w-auto min-w-[150px]">
@@ -432,6 +572,7 @@ function SoftwareScreen({ navigate }) {
                         <div className="flex items-center gap-2 min-w-0">
                           {known.length ? <span className="mono text-[12px] text-muted truncate" title={known[0].version}>{known[0].version}</span> : <span className="text-faint">—</span>}
                           {drift()}
+                          {app.outdated > 0 && <span className="shrink-0 rounded-md bg-brandsoft text-brandhi text-[10.5px] font-medium px-1.5 py-0.5" title={t('software.channels.policyHint')}>{tn('software.updatesCount', app.outdated)}</span>}
                         </div>
                       </td>
                     </tr>

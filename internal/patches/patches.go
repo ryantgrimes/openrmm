@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -28,7 +29,24 @@ var (
 type Service struct {
 	store *store.Store
 	hub   *hub.Hub
+	apps  AppUpdater
 }
+
+// AppUpdater applies approved application updates (patch identifiers starting
+// "app:"), which come from a package scan and are not the agent's patch
+// installer's to apply. The software service implements it.
+type AppUpdater interface {
+	DispatchAppUpdates(ctx context.Context, agentID string, identifiers []string) error
+}
+
+// WithAppUpdater sets who applies application updates. Without one they stay
+// approved and are not dispatched.
+func (s *Service) WithAppUpdater(u AppUpdater) *Service {
+	s.apps = u
+	return s
+}
+
+const appPatchPrefix = "app:"
 
 // New builds the patch service.
 func New(s *store.Store, h *hub.Hub) *Service { return &Service{store: s, hub: h} }
@@ -55,10 +73,31 @@ func (s *Service) DispatchInstall(ctx context.Context, agentID string, identifie
 	if len(claimed) == 0 {
 		return ErrNoApproved
 	}
+	var osIDs, appIDs []string
+	for _, id := range claimed {
+		if strings.HasPrefix(id, appPatchPrefix) {
+			appIDs = append(appIDs, id)
+		} else {
+			osIDs = append(osIDs, id)
+		}
+	}
+	if len(appIDs) > 0 {
+		if s.apps == nil {
+			_ = s.store.RequeueClaimedPatches(ctx, agentID, appIDs)
+		} else if err := s.apps.DispatchAppUpdates(ctx, agentID, appIDs); err != nil {
+			_ = s.store.RequeueClaimedPatches(ctx, agentID, appIDs)
+			if len(osIDs) == 0 {
+				return err
+			}
+		}
+	}
+	if len(osIDs) == 0 {
+		return nil
+	}
 	if err := s.send(agentID, protocol.MsgPatchInstall, protocol.PatchInstallMsg{
-		RequestID: uuid.NewString(), Identifiers: claimed,
+		RequestID: uuid.NewString(), Identifiers: osIDs,
 	}); err != nil {
-		_ = s.store.RequeueClaimedPatches(ctx, agentID, claimed)
+		_ = s.store.RequeueClaimedPatches(ctx, agentID, osIDs)
 		return ErrOffline
 	}
 	return nil

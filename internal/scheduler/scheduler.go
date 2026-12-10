@@ -61,6 +61,7 @@ type Scheduler struct {
 	hub                       *hub.Hub
 	jobs                      *jobs.Service
 	patches                   *patches.Service
+	software                  SoftwareTicker
 	notifier                  *notify.Service
 	consoleURL                string
 	lastPatchTick             time.Time
@@ -93,6 +94,15 @@ func (s *Scheduler) Stats() Stats {
 }
 
 // New builds the scheduler.
+// SoftwareTicker starts the package scans that are due (internal/software).
+type SoftwareTicker interface{ Tick(ctx context.Context) }
+
+// WithSoftware runs package scans on the patch routine's cadence.
+func (s *Scheduler) WithSoftware(t SoftwareTicker) *Scheduler {
+	s.software = t
+	return s
+}
+
 func New(s *store.Store, h *hub.Hub, j *jobs.Service, p *patches.Service) *Scheduler {
 	return &Scheduler{store: s, hub: h, jobs: j, patches: p,
 		alertRetentionDays: 90, checkResultRetentionDays: 90, notificationRetentionDays: 90,
@@ -223,6 +233,9 @@ func (s *Scheduler) tick(ctx context.Context) {
 	if now.Sub(s.lastPatchTick) >= patchTickEvery {
 		s.lastPatchTick = now
 		s.patchTick(ctx, agents, now)
+		if s.software != nil {
+			s.software.Tick(ctx)
+		}
 	}
 	if now.Sub(s.lastOAuthPurge) >= oauthPurgeEvery {
 		s.lastOAuthPurge = now

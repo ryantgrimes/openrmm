@@ -1,0 +1,80 @@
+# Software lifecycle
+
+The Software tab ([26-software-catalog.md](26-software-catalog.md)) says what is
+installed. This adds what happens next: how each application is kept current,
+and how it is installed on a device that lacks it.
+
+It runs entirely on the server, through ordinary script jobs. Agents need no
+update.
+
+## Package scan
+
+Once a day (and after every update or install), the server runs a read-only
+scan job on each online device. The scan asks the device's package manager
+what it manages:
+
+| System  | Package manager                     | Updates offered by |
+|---------|-------------------------------------|--------------------|
+| Windows | winget (and Microsoft Store, listed only) | `winget upgrade` |
+| macOS   | Homebrew casks                      | `brew outdated --cask` |
+| Linux   | apt or dnf                          | the OS patch scan  |
+
+Each package is matched to the inventory entry it belongs to, so the catalog
+can say, per application, which manager owns it on how many devices and how
+many of those are behind.
+
+- Windows jobs run as SYSTEM, which has no winget on its PATH; the scripts find
+  winget.exe under `Program Files\WindowsApps`.
+- Homebrew refuses to run as root, so the scripts run it as the user who owns
+  the Homebrew install. A Mac without Homebrew reports that, and is skipped.
+- Casks that update themselves (`auto_updates`) are not offered as updates.
+
+## Updates are patches
+
+An update a scan finds becomes a patch with identifier `app:<manager>:<id>`
+and the class **application**. It is approved, declined, scheduled into
+maintenance windows and counted in compliance exactly like an OS patch. Add
+`application` to a patch policy's auto-approve classes to keep applications
+current without a click.
+
+When an approved application update is dispatched, the server runs an update
+job instead of sending it to the agent's patch installer, and the job's
+per-package result marks each patch installed or failed. Linux packages are
+already in the OS patch scan and are not duplicated.
+
+## Install source and installing what is missing
+
+The install source says how an application is installed on each system:
+a package manager and a package ID. Scans learn it from devices that already
+have the application through a package manager; a person with
+`patches.manage` can set or change it, and a source set by hand is never
+replaced by a scan. Microsoft Store packages are not learned: a job cannot
+install them.
+
+**Missing** lists the devices in scope that report an inventory, run a
+system the application has a source for, and lack it. **Install** proposes one
+install job per device. Nothing runs until the jobs are approved, as with any
+proposed job.
+
+## API
+
+| Method | Path | Permission |
+|--------|------|------------|
+| GET    | `/api/software/library?name=&publisher=` | `reports.view` |
+| PUT    | `/api/software/library` | `patches.manage` |
+| DELETE | `/api/software/library?name=&publisher=&os=` | `patches.manage` |
+| GET    | `/api/software/missing?name=&publisher=` (+ scope filters) | `reports.view` |
+| POST   | `/api/software/install` `{name, publisher, device_ids}` | `jobs.create` |
+| POST   | `/api/software/scan` `{device_ids}` | `patches.manage` |
+
+`GET /api/software` gains `channels`, `outdated` and `installable_on` per
+application; `GET /api/software/installs` gains `manager`, `package_id` and
+`available` per device.
+
+## Limits
+
+- Package IDs are checked against a strict pattern per manager before they are
+  put in a script.
+- Package-manager output formats differ by version and language. The winget
+  table is read by position when its headers are not English, and IDs it cuts
+  short are completed from `winget export`.

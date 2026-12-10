@@ -541,6 +541,10 @@ const (
 	PatchClassModerate  = "moderate"
 	PatchClassOptional  = "optional"
 	PatchClassOther     = "other"
+	// PatchClassApplication is an update to an installed application that a
+	// package manager offers (winget, Homebrew), found by a package scan rather
+	// than by the agent's operating-system patch scanner.
+	PatchClassApplication = "application"
 
 	PatchStatusMissing    = "missing"
 	PatchStatusApproved   = "approved"

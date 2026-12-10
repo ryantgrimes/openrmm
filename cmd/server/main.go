@@ -26,6 +26,7 @@ import (
 	"github.com/p1ngu/rmm/internal/remote"
 	"github.com/p1ngu/rmm/internal/scheduler"
 	"github.com/p1ngu/rmm/internal/settings"
+	"github.com/p1ngu/rmm/internal/software"
 	"github.com/p1ngu/rmm/internal/store"
 )
 
@@ -139,6 +140,12 @@ func main() {
 	relay := remote.NewRelay()
 	aiClient := ai.NewClient(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel)
 	patchSvc := patches.New(st, h)
+	// Application updates and installs (internal/software) run as jobs: the
+	// jobs service hands their results back, and the patch service hands over
+	// the approved application updates it claims.
+	softwareSvc := software.New(st, jobSvc, h.IsOnline)
+	jobSvc.WithResultHook(softwareSvc.OnJobResult)
+	patchSvc.WithAppUpdater(softwareSvc)
 	chat := ai.NewEngine(aiClient, st, jobSvc, patchSvc, cfg)
 	// SMTP is resolved per use, not captured here: settings are DB-backed and an
 	// operator fixing a rejected password must not need a restart.
@@ -153,7 +160,8 @@ func main() {
 		WithNotifier(notifier, cfg.NotificationConsoleURL()).
 		WithServerVersion(version).
 		WithRetention(cfg.AlertRetentionDays, cfg.CheckResultRetentionDays, cfg.NotificationRetentionDays).
-		WithAuditRetention(cfg.AuditRetentionDays)
+		WithAuditRetention(cfg.AuditRetentionDays).
+		WithSoftware(softwareSvc)
 
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	defer schedCancel()
@@ -165,6 +173,7 @@ func main() {
 
 	srv := api.New(cfg, st, h, jobSvc, remoteMgr, relay, chat, sched, patchSvc)
 	srv.SetDeviceKeyNotifier(notifier)
+	srv.SetSoftware(softwareSvc)
 	// Discovery talks to the identity provider over the network, so it happens
 	// here rather than in New: a provider that is down delays this call, and it
 	// must not delay building the server or block the agent hub. It logs and

@@ -1494,3 +1494,43 @@ ALTER TABLE jobs
 -- holds only the unfinished few.
 CREATE INDEX IF NOT EXISTS idx_jobs_task_unfinished ON jobs (task_id, agent_id)
     WHERE status IN ('pending', 'sent', 'running');
+
+-- Migration 048: software lifecycle (device packages, package library, software jobs).
+CREATE TABLE IF NOT EXISTS device_packages (
+    agent_id          UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    manager           TEXT NOT NULL,             -- winget | brew-cask | brew | apt | dnf
+    package_id        TEXT NOT NULL,
+    name              TEXT NOT NULL DEFAULT '',  -- the inventory entry it was matched to, else the manager's name
+    installed_version TEXT NOT NULL DEFAULT '',
+    available_version TEXT NOT NULL DEFAULT '',  -- empty when the installed version is current
+    scanned_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_id, manager, package_id)
+);
+CREATE INDEX IF NOT EXISTS idx_device_packages_name ON device_packages (lower(name));
+
+CREATE TABLE IF NOT EXISTS software_packages (
+    id          UUID PRIMARY KEY,
+    name        TEXT NOT NULL,
+    publisher   TEXT NOT NULL DEFAULT '',
+    os          TEXT NOT NULL,                   -- windows | darwin | linux
+    manager     TEXT NOT NULL,
+    package_id  TEXT NOT NULL,
+    source      TEXT NOT NULL DEFAULT 'scan',    -- scan | manual
+    updated_by  TEXT NOT NULL DEFAULT '',
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (name, publisher, os)
+);
+
+CREATE TABLE IF NOT EXISTS software_jobs (
+    job_id      UUID PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    agent_id    UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,                   -- scan | update | install
+    identifiers TEXT[] NOT NULL DEFAULT '{}',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS device_package_scans (
+    agent_id    UUID PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    scanned_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    unavailable TEXT NOT NULL DEFAULT ''           -- why no package manager could be read; '' when one was
+);

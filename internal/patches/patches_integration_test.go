@@ -151,3 +151,79 @@ func newPatchTestStore(t *testing.T, databaseURL string) *store.Store {
 	})
 	return st
 }
+
+type recordingApps struct{ got [][]string }
+
+func (r *recordingApps) DispatchAppUpdates(_ context.Context, _ string, ids []string) error {
+	r.got = append(r.got, ids)
+	return nil
+}
+
+// An application update is approved like any patch but never reaches the
+// agent's patch installer, which knows only the operating system's packages:
+// it goes to the software service, and the OS patches beside it still go to
+// the agent.
+func TestDispatchInstallSendsApplicationUpdatesToTheSoftwareService(t *testing.T) {
+	databaseURL := os.Getenv("RMM_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("RMM_TEST_DATABASE_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st := newPatchTestStore(t, databaseURL)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.CreateAgent(ctx, "app-agent", "windows", "amd64", "1.0.0", "token-app", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertPatchReport(ctx, agent.ID, &protocol.PatchReportMsg{OS: "windows",
+		Patches: []protocol.PatchItem{{Identifier: "KB5034441", Title: "Security update", Classification: protocol.PatchSecurity}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceDevicePackages(ctx, agent.ID, "windows", []store.DevicePackage{
+		{Manager: "winget", PackageID: "Google.Chrome", Name: "Google Chrome", InstalledVersion: "1.0", AvailableVersion: "2.0"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListAgentPatches(ctx, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("patches = %+v", rows)
+	}
+	for _, row := range rows {
+		if _, err := st.SetApproval(ctx, row.PatchID, models.ScopeAgent, agent.ID, "approve", "manual", "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	liveHub := hub.New()
+	outbound := liveHub.Add(agent.ID, nil)
+	apps := &recordingApps{}
+	svc := New(st, liveHub).WithAppUpdater(apps)
+	if err := svc.DispatchInstall(ctx, agent.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(apps.got) != 1 || len(apps.got[0]) != 1 || apps.got[0][0] != "app:winget:Google.Chrome" {
+		t.Fatalf("software service got %v", apps.got)
+	}
+	select {
+	case raw := <-outbound:
+		var envelope protocol.Envelope
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var install protocol.PatchInstallMsg
+		if err := json.Unmarshal(envelope.Data, &install); err != nil {
+			t.Fatal(err)
+		}
+		if len(install.Identifiers) != 1 || install.Identifiers[0] != "KB5034441" {
+			t.Fatalf("the agent was sent %v", install.Identifiers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the OS patch did not reach the agent")
+	}
+}

@@ -36,6 +36,7 @@ import (
 	"github.com/p1ngu/rmm/internal/remote"
 	"github.com/p1ngu/rmm/internal/scheduler"
 	"github.com/p1ngu/rmm/internal/settings"
+	"github.com/p1ngu/rmm/internal/software"
 	"github.com/p1ngu/rmm/internal/store"
 )
 
@@ -79,12 +80,13 @@ const (
 
 // Server holds all HTTP dependencies.
 type Server struct {
-	cfg    *config.Config
-	store  *store.Store
-	hub    *hub.Hub
-	jobs   *jobs.Service
-	remote *remote.Manager
-	relay  *remote.Relay
+	software *software.Service
+	cfg      *config.Config
+	store    *store.Store
+	hub      *hub.Hub
+	jobs     *jobs.Service
+	remote   *remote.Manager
+	relay    *remote.Relay
 	// presence is who is attached to which endpoint right now, so a second
 	// technician is told rather than surprised. See internal/remote/presence.go.
 	presence *remote.Presence
@@ -449,6 +451,7 @@ func (s *Server) Router() http.Handler {
 		// the fleet's inventory without the one that guards it.
 		r.With(s.requirePermission(models.PermReportsView)).Get("/software", s.listSoftware)
 		r.With(s.requirePermission(models.PermReportsView)).Get("/software/installs", s.listSoftwareInstalls)
+		s.softwareRoutes(r)
 
 		r.With(s.requirePermission(models.PermAIChatUse)).Get("/chat/sessions", s.listChatSessions)
 		r.With(s.requirePermission(models.PermAIChatUse)).Post("/chat/sessions", s.createChatSession)

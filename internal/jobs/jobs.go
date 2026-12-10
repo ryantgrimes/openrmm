@@ -75,6 +75,18 @@ type Service struct {
 	hub      Sender
 	notifier Notifier
 	cfg      *config.Config
+	onResult ResultHook
+}
+
+// ResultHook is told of every job result once it is stored: the job as it was
+// before the result, its stored (redacted) output, and whether it succeeded.
+// The software service reads its package scans and installs back this way.
+type ResultHook func(ctx context.Context, j *models.Job, stdout string, success bool)
+
+// WithResultHook sets the hook called after each job result is stored.
+func (s *Service) WithResultHook(h ResultHook) *Service {
+	s.onResult = h
+	return s
 }
 
 // scriptVariableStore is implemented by the PostgreSQL store. Fakes used by
@@ -1086,6 +1098,9 @@ func (s *Service) OnResult(ctx context.Context, agentID string, res protocol.Job
 	// computer would withdraw a release for everyone after three tries.
 	if j.Autonomy == models.AutonomyPreapproved && j.ScriptID != nil && !res.NotStarted {
 		s.recordReleaseOutcome(ctx, j, host, status == models.JobCompleted)
+	}
+	if s.onResult != nil {
+		s.onResult(ctx, j, stdout, status == models.JobCompleted)
 	}
 	return nil
 }

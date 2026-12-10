@@ -8,6 +8,13 @@ tag.
 
 ### Added
 
+- **Software lifecycle.** A daily package scan (winget, Homebrew casks, apt,
+  dnf) shows how each application is kept current. Available application
+  updates become patches of the new class *application*, approved and
+  installed by patch policies and maintenance windows. An install source per
+  system, learned from scans or set by hand, lets the Software tab propose
+  installs on the devices that lack an application. Server-side only; no agent
+  change. See docs/27-software-lifecycle.md.
 - **Configurable execution timeout for scheduled tasks and jobs.** Scheduled
   tasks, ad-hoc script runs, library script runs, and bulk deployments now
   accept an optional `timeout_sec` (`5`–`86400` seconds, default `600`s / 10m),

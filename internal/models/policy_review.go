@@ -163,7 +163,7 @@ func fingerprint(v any) string {
 
 // PatchPolicyClasses are the classifications a patch policy may auto-approve.
 var PatchPolicyClasses = []string{PatchClassSecurity, PatchClassCritical, PatchClassImportant,
-	PatchClassModerate, PatchClassOptional, PatchClassOther}
+	PatchClassModerate, PatchClassOptional, PatchClassOther, PatchClassApplication}
 
 // ValidatePatchPolicy refuses a patch policy that cannot mean what it says: an
 // unknown classification or reboot mode, a weekday or minute outside the day,
