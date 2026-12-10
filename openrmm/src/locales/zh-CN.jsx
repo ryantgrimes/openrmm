@@ -2421,6 +2421,7 @@
   'dsw.noUpdates.title': "全部为最新",
   'dsw.noUpdates.msg': "此设备上没有待更新或更新失败的应用程序。",
   'dsw.filter.showAll': "显示全部",
+  'dsw.fixingInstallType': "此更新需要不同的安装类型，正在自动切换（MSI 到 MSIX）。",
   'dsw.empty.title': "未找到软件包",
   'dsw.empty.msg': "包管理器尚未报告此设备上的应用程序。",
   'dsw.install.title': "安装软件",

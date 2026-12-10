@@ -745,6 +745,7 @@ function DeviceSoftware({ device }) {
                     <div className="truncate text-[13px] text-ink" title={p.name}>{p.name}</div>
                     <div className="md:hidden truncate text-[11.5px] text-faint mono">{p.package_id}</div>
                     {p.update_status === 'failed' && p.update_error && <div className="text-[11.5px] text-bad break-words">{p.update_error}</div>}
+                    {p.update_status === 'installing' && p.update_error === 'fix:install-type' && <div className="text-[11.5px] text-muted">{t('dsw.fixingInstallType')}</div>}
                   </td>
                   <td className="px-3 py-2 hidden md:table-cell">
                     <div className="truncate text-[12px] text-muted mono" title={p.package_id}>{p.package_id}</div>

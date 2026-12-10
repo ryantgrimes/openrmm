@@ -2366,6 +2366,7 @@
   'dsw.noUpdates.title': "모두 최신 상태입니다",
   'dsw.noUpdates.msg': "이 장치에는 대기 중이거나 실패한 업데이트가 있는 애플리케이션이 없습니다.",
   'dsw.filter.showAll': "전체 표시",
+  'dsw.fixingInstallType': "이 업데이트에는 다른 설치 유형이 필요하여 자동으로 전환하고 있습니다(MSI에서 MSIX로).",
   'dsw.empty.title': "패키지를 찾을 수 없습니다",
   'dsw.empty.msg': "아직 패키지 관리자가 이 기기의 애플리케이션을 보고하지 않았습니다.",
   'dsw.install.title': "소프트웨어 설치",

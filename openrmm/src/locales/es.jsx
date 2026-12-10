@@ -2421,6 +2421,7 @@
   'dsw.noUpdates.title': "Todo está al día",
   'dsw.noUpdates.msg': "Ninguna aplicación de este dispositivo tiene una actualización pendiente o fallida.",
   'dsw.filter.showAll': "Mostrar todo",
+  'dsw.fixingInstallType': "La actualización necesita otro tipo de instalación; se cambia automáticamente (MSI a MSIX).",
   'dsw.empty.title': "No se encontraron paquetes",
   'dsw.empty.msg': "Ningún gestor de paquetes ha informado aplicaciones en este dispositivo todavía.",
   'dsw.install.title': "Instalar software",

@@ -2421,6 +2421,7 @@
   'dsw.noUpdates.title': "Alles ist aktuell",
   'dsw.noUpdates.msg': "Keine Anwendung auf diesem Gerät hat ein ausstehendes oder fehlgeschlagenes Update.",
   'dsw.filter.showAll': "Alle anzeigen",
+  'dsw.fixingInstallType': "Das Update braucht einen anderen Installationstyp; er wird automatisch umgestellt (MSI zu MSIX).",
   'dsw.empty.title': "Keine Pakete gefunden",
   'dsw.empty.msg': "Noch hat kein Paketmanager Anwendungen auf diesem Gerät gemeldet.",
   'dsw.install.title': "Software installieren",

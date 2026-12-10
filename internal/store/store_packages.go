@@ -50,6 +50,25 @@ func (s *Store) SoftwareJob(ctx context.Context, jobID string) (kind string, ide
 	return kind, identifiers, err == nil, err
 }
 
+// SoftwareJobSince reports whether the device had a software job of this kind
+// for this identifier since the given time.
+func (s *Store) SoftwareJobSince(ctx context.Context, agentID, kind, identifier string, since time.Time) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM software_jobs
+		WHERE agent_id=$1 AND kind=$2 AND $3 = ANY(identifiers) AND created_at >= $4)`,
+		agentID, kind, identifier, since).Scan(&found)
+	return found, err
+}
+
+// SetAppPatchStatus sets the state of one application update on one device,
+// with the text that goes with it.
+func (s *Store) SetAppPatchStatus(ctx context.Context, agentID, identifier, status, detail string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE agent_patches ap SET status=$3, error=$4
+		FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2`,
+		agentID, identifier, status, detail)
+	return err
+}
+
 // DeviceInventoryEntries is the device's software inventory as name/version pairs.
 func (s *Store) DeviceInventoryEntries(ctx context.Context, agentID string) (names, versions []string, err error) {
 	rows, err := s.pool.Query(ctx, `

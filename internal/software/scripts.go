@@ -106,6 +106,21 @@ function Find-Winget {
 $w = Find-Winget
 `
 
+// windowsResultPS is what every Windows software job that reports results
+// starts with: winget found, Report writing one result line, and Reason, which
+// gives why winget failed in its own words: the last line of its output that
+// says something ("the install technology is different…"), so the failure
+// explains itself on the device's Software tab.
+func windowsResultPS() string {
+	return wingetPS +
+		`function Report($id, $ok, $detail) { "` + resultMarker + `$id` + "`t" + `$(if ($ok) { 'ok' } else { 'fail' })` + "`t" + `$detail" }
+` +
+		"function Reason($out, $code) { $l = @(($out -split \"[`r`n]+\") | ForEach-Object { $_.Trim() } | " +
+		"Where-Object { $_ -match '[A-Za-z]{3}' -and $_ -notmatch '^##' }); $m = ''; " +
+		"if ($l.Count) { $m = ($l[-1] -replace \"`t\", ' ') }; if ($m.Length -gt 300) { $m = $m.Substring(0, 300) }; " +
+		"if ($m) { 'winget exit code ' + $code + ': ' + $m } else { 'winget exit code ' + $code } }\n"
+}
+
 // brewSH finds Homebrew and the account that owns it. Homebrew refuses to run
 // as root, which is how jobs run on a Mac, so every brew command runs as the
 // owner of the Homebrew installation.
@@ -205,16 +220,7 @@ func actionScript(goos string, pkgs []Pkg, install bool) (string, string, error)
 	var b strings.Builder
 	switch goos {
 	case "windows":
-		b.WriteString(wingetPS)
-		b.WriteString(`function Report($id, $ok, $detail) { "` + resultMarker + `$id` + "`t" + `$(if ($ok) { 'ok' } else { 'fail' })` + "`t" + `$detail" }
-`)
-		// Why winget failed, in its own words: the last line of its output that
-		// says something ("the install technology is different…"), so the
-		// failure explains itself on the device's Software tab.
-		b.WriteString("function Reason($out, $code) { $l = @(($out -split \"[`r`n]+\") | ForEach-Object { $_.Trim() } | " +
-			"Where-Object { $_ -match '[A-Za-z]{3}' -and $_ -notmatch '^##' }); $m = ''; " +
-			"if ($l.Count) { $m = ($l[-1] -replace \"`t\", ' ') }; if ($m.Length -gt 300) { $m = $m.Substring(0, 300) }; " +
-			"if ($m) { 'winget exit code ' + $code + ': ' + $m } else { 'winget exit code ' + $code } }\n")
+		b.WriteString(windowsResultPS())
 		for _, p := range pkgs {
 			ident := AppPatchIdentifier(p.Manager, p.ID)
 			if !install {

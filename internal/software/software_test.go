@@ -274,3 +274,29 @@ func TestAppPatchIdentifier(t *testing.T) {
 		t.Fatal("an OS patch read as an application update")
 	}
 }
+
+func TestInstallTypeFix(t *testing.T) {
+	pwsh := AppPatchIdentifier(ManagerWinget, "Microsoft.PowerShell")
+	mismatch := "winget exit code -1978335090: A newer version was found, but the install technology is different from the current version installed."
+	if _, _, ok := InstallTypeFix(pwsh, "winget exit code 5"); ok {
+		t.Error("another failure is fixed")
+	}
+	if _, _, ok := InstallTypeFix(AppPatchIdentifier(ManagerWinget, "Google.Chrome"), mismatch); ok {
+		t.Error("a package with no known fix is fixed")
+	}
+	shell, script, ok := InstallTypeFix(pwsh, mismatch)
+	if !ok || shell != "powershell" {
+		t.Fatalf("PowerShell's mismatch is not fixed: %v %q", ok, shell)
+	}
+	// The MSIX is installed and checked before the MSI is removed.
+	download := strings.Index(script, "download --id 'Microsoft.PowerShell'")
+	provision := strings.Index(script, "Add-AppxProvisionedPackage")
+	check := strings.Index(script, "Get-AppxProvisionedPackage")
+	uninstall := strings.Index(script, "msiexec.exe")
+	if download < 0 || !(download < provision && provision < check && check < uninstall) {
+		t.Errorf("fix steps out of order (download %d, provision %d, check %d, uninstall %d)", download, provision, check, uninstall)
+	}
+	if !strings.Contains(script, "function Report(") || !strings.Contains(script, "Report $ident $ok $detail") {
+		t.Error("the fix does not report its result")
+	}
+}

@@ -110,7 +110,10 @@ func (s *Service) OnJobResult(ctx context.Context, j *models.Job, stdout string,
 	case KindScan:
 		err = s.readScan(ctx, j.AgentID, stdout, success)
 	case KindUpdate:
-		err = s.readUpdate(ctx, j.AgentID, idents, stdout)
+		err = s.readUpdate(ctx, j.AgentID, idents, stdout, true)
+	case KindFix:
+		// A fix reports like an update, and is never itself fixed again.
+		err = s.readUpdate(ctx, j.AgentID, idents, stdout, false)
 	case KindInstall:
 		// What the managers say has changed; ask them again soon. Whether the
 		// application is installed is read from the inventory, which the agent
@@ -155,7 +158,7 @@ func (s *Service) readScan(ctx context.Context, agentID, stdout string, success 
 	return s.store.ReplaceDevicePackages(ctx, agentID, a.OS, rows)
 }
 
-func (s *Service) readUpdate(ctx context.Context, agentID string, idents []string, stdout string) error {
+func (s *Service) readUpdate(ctx context.Context, agentID string, idents []string, stdout string, fix bool) error {
 	got := map[string]Result{}
 	for _, r := range ParseResults(stdout) {
 		got[r.Identifier] = r
@@ -171,7 +174,49 @@ func (s *Service) readUpdate(ctx context.Context, agentID string, idents []strin
 	if err := s.store.ApplyPatchResult(ctx, agentID, msg); err != nil {
 		return err
 	}
+	if fix {
+		for _, r := range msg.Results {
+			if !r.Success {
+				s.fixInstallType(ctx, agentID, r.Identifier, r.Error)
+			}
+		}
+	}
 	return s.store.ForgetPackageScan(ctx, agentID)
+}
+
+// fixFor is how long a device that had an install technology fix for a
+// package gets no other for it: a fix that failed is not run over and over.
+const fixFor = 30 * 24 * time.Hour
+
+// fixInstallType runs the fix for an application update that failed on its
+// install technology, when the server knows one (InstallTypeFix). It runs
+// without approval: the update it applies was approved. Once per device and
+// package in fixFor.
+func (s *Service) fixInstallType(ctx context.Context, agentID, identifier, detail string) {
+	shell, script, ok := InstallTypeFix(identifier, detail)
+	if !ok {
+		return
+	}
+	recent, err := s.store.SoftwareJobSince(ctx, agentID, KindFix, identifier, time.Now().Add(-fixFor))
+	if err != nil || recent {
+		if err != nil {
+			log.Printf("software: install type fix %s on %s: %v", identifier, agentID, err)
+		}
+		return
+	}
+	_, pid, _ := ParseAppPatchIdentifier(identifier)
+	j, err := s.jobs.RunAutomated(ctx, agentID, shell, script, "Fix install type: "+pid+" (MSI to MSIX)", nil)
+	if err != nil {
+		log.Printf("software: install type fix %s on %s: %v", identifier, agentID, err)
+		return
+	}
+	if err := s.store.RecordSoftwareJob(ctx, j.ID, agentID, KindFix, []string{identifier}); err != nil {
+		log.Printf("software: install type fix %s on %s: %v", identifier, agentID, err)
+		return
+	}
+	if err := s.store.SetAppPatchStatus(ctx, agentID, identifier, models.PatchStatusInstalling, FixingInstallType); err != nil {
+		log.Printf("software: install type fix %s on %s: %v", identifier, agentID, err)
+	}
 }
 
 // DispatchAppUpdates applies approved application updates to one device: the

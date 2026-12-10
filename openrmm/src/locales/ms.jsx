@@ -2366,6 +2366,7 @@
   'dsw.noUpdates.title': "Semuanya terkini",
   'dsw.noUpdates.msg': "Tiada aplikasi pada peranti ini yang mempunyai kemas kini tertunda atau gagal.",
   'dsw.filter.showAll': "Tunjuk semua",
+  'dsw.fixingInstallType': "Kemas kini ini memerlukan jenis pemasangan lain; ia sedang ditukar secara automatik (MSI ke MSIX).",
   'dsw.empty.title': "Tiada pakej ditemui",
   'dsw.empty.msg': "Belum ada pengurus pakej yang melaporkan aplikasi pada peranti ini.",
   'dsw.install.title': "Pasang perisian",

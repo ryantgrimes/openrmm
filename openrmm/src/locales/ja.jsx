@@ -2421,6 +2421,7 @@
   'dsw.noUpdates.title': "すべて最新です",
   'dsw.noUpdates.msg': "このデバイスには保留中または失敗した更新のあるアプリケーションはありません。",
   'dsw.filter.showAll': "すべて表示",
+  'dsw.fixingInstallType': "この更新には別のインストール形式が必要なため、自動的に切り替えています (MSI から MSIX)。",
   'dsw.empty.title': "パッケージが見つかりません",
   'dsw.empty.msg': "このデバイスのアプリケーションはまだパッケージマネージャーから報告されていません。",
   'dsw.install.title': "ソフトウェアをインストール",

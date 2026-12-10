@@ -42,6 +42,23 @@ job instead of sending it to the agent's patch installer, and the job's
 per-package result marks each patch installed or failed. Linux packages are
 already in the OS patch scan and are not duplicated.
 
+### Install type fixes
+
+winget does not upgrade a package across install technologies: an update
+that needs one fails with exit code -1978335090 ("the install technology is
+different from the current version installed"). For packages where removing
+the old install is known to be safe, the server then fixes it by itself,
+without approval, since the update was approved:
+
+| Package | Fix |
+|---|---|
+| `Microsoft.PowerShell` | PowerShell 7.7 and later ship only as MSIX. winget downloads the current MSIX (checking its hash), it is provisioned for every user of the PC, and only once it is there is the old MSI removed. Each person gets it at their next sign-in. |
+
+A device gets at most one fix per package in 30 days, so a fix that fails is
+not repeated; its reason shows on the update like any failure. While the fix
+runs, the device's Software tab says so. Any other package that fails this way
+only shows the reason.
+
 ## Install source and installing what is missing
 
 The install source says how an application is installed on each system:
