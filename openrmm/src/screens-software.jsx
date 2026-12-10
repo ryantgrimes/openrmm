@@ -614,3 +614,172 @@ function SoftwareScreen({ navigate }) {
 }
 
 window.SoftwareScreen = SoftwareScreen;
+
+// The managers whose updates a software job applies. apt and dnf packages are
+// the operating system's, and are updated through its patches.
+const SOFTWARE_UPDATABLE = ['winget', 'brew-cask'];
+const DEVICE_UPDATE_STATUS = { approved: 'text-brandhi', installing: 'text-brandhi', installed: 'text-ok', failed: 'text-bad', excluded: 'text-faint' };
+
+// DeviceSoftware is the Software tab of one device: what its package manager
+// manages there, updating any of it now, and installing something new. An
+// update is that application's patch, approved for this device and installed
+// at once; an install is a job, which waits for approval like any other unless
+// the instance lets this person run it straight away.
+function DeviceSoftware({ device }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const canUpdate = can('patches.manage');
+  const canInstall = can('jobs.create');
+  const swQ = useQuery(['device-software', device.id], () => api.deviceSoftware(device.id), { poll: 15000, invalidateOn: ['devices', 'jobs'] });
+  const cfgQ = useQuery(['config'], () => canInstall ? api.getConfig() : Promise.resolve(null), {});
+  const cfgJobs = cfgQ.data?.jobs;
+  const canDirect = can('jobs.manage') && can('settings.manage') && !!(cfgJobs ? cfgJobs.allow_unapproved : cfgQ.data?.server?.allow_unapproved_jobs);
+  const [busy, setBusy] = useState('');
+  const [libraryPick, setLibraryPick] = useState('');
+  const sources = SOFTWARE_SOURCE_MANAGERS.filter(([, os]) => os === device.os).map(([m]) => m);
+  const [other, setOther] = useState({ manager: sources[0] || '', packageId: '' });
+  const [runNow, setRunNow] = useState(false);
+
+  const data = swQ.data;
+  const packages = data?.packages || [];
+  const installable = data?.installable || [];
+  const updatable = (p) => !!p.available_version && SOFTWARE_UPDATABLE.includes(p.manager);
+  const pending = (p) => p.update_status === 'approved' || p.update_status === 'installing';
+  const offered = packages.filter((p) => updatable(p) && !pending(p));
+
+  const update = async (identifiers) => {
+    setBusy('update');
+    try {
+      await api.updateDeviceSoftware(device.id, identifiers);
+      toast?.success?.(t('dsw.updateStarted'), tn('dsw.updateStartedMsg', identifiers.length));
+      swQ.refetch();
+    } catch (e) { toast?.error?.(t('common.failed'), e.message); } finally { setBusy(''); }
+  };
+  const scan = async () => {
+    setBusy('scan');
+    try {
+      const res = await api.scanSoftware([device.id]);
+      const failed = Object.values(res.failed || {})[0];
+      if (failed) toast?.error?.(t('common.failed'), failed);
+      else toast?.success?.(t('dsw.scanStarted'));
+      swQ.refetch();
+    } catch (e) { toast?.error?.(t('common.failed'), e.message); } finally { setBusy(''); }
+  };
+  const install = async (pkg) => {
+    setBusy('install');
+    const direct = canDirect && runNow;
+    try {
+      await api.installDeviceSoftware(device.id, { ...pkg, runNow: direct });
+      if (direct) toast?.success?.(t('dsw.install.started'), t('run.runningOn', { host: device.hostname }));
+      else toast?.success?.(t('dsw.install.proposed'), t('software.missing.proposedHint'));
+      setLibraryPick(''); setOther((o) => ({ ...o, packageId: '' }));
+    } catch (e) { toast?.error?.(t('common.failed'), e.message); } finally { setBusy(''); }
+  };
+  const picked = installable.find((p) => p.name + '\u0000' + p.publisher === libraryPick);
+
+  if (swQ.error) return <EmptyState icon="alert" title={t('software.loadFailed')} msg={swQ.error.message} />;
+  if (!data) return <div className="space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-7 w-full" />)}</div>;
+
+  const scanLine = data.scanning ? t('dsw.scanning')
+    : data.unavailable ? t('dsw.unavailable', { reason: data.unavailable })
+    : data.scanned_at ? t('dsw.scanned', { ago: timeAgo(data.scanned_at) })
+    : t('dsw.neverScanned');
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className={cx('text-[12.5px]', data.unavailable ? 'text-warn' : 'text-muted')} title={data.scanned_at ? fmtTime(data.scanned_at) : undefined}>{scanLine}</span>
+        <div className="flex-1" />
+        {canUpdate && <Button size="sm" variant="secondary" icon="refresh" loading={busy === 'scan'} disabled={!!busy || data.scanning} onClick={scan}>{t('dsw.scanNow')}</Button>}
+        {canUpdate && offered.length > 0 && <Button size="sm" icon="download" loading={busy === 'update'} disabled={!!busy} onClick={() => update(offered.map((p) => p.identifier))}>{tn('dsw.updateAll', offered.length)}</Button>}
+      </div>
+
+      <div className="rounded-xl border border-line bg-card overflow-hidden">
+        {!packages.length ? <EmptyState icon="package" title={t('dsw.empty.title')} msg={t('dsw.empty.msg')} /> : (
+          <table className="w-full text-left table-fixed">
+            <thead>
+              <tr className="text-[11px] uppercase tracking-wide text-faint border-b border-line">
+                <th className="font-semibold px-3 py-2">{t('rep.col.name')}</th>
+                <th className="font-semibold px-3 py-2 hidden md:table-cell w-[32%]">{t('dsw.col.package')}</th>
+                <th className="font-semibold px-3 py-2 w-[24%]">{t('rep.col.version')}</th>
+                <th className="font-semibold px-3 py-2 w-[150px] text-right">{t('dsw.col.update')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {packages.map((p) => (
+                <tr key={p.identifier}>
+                  <td className="px-3 py-2">
+                    <div className="truncate text-[13px] text-ink" title={p.name}>{p.name}</div>
+                    <div className="md:hidden truncate text-[11.5px] text-faint mono">{p.package_id}</div>
+                  </td>
+                  <td className="px-3 py-2 hidden md:table-cell">
+                    <div className="truncate text-[12px] text-muted mono" title={p.package_id}>{p.package_id}</div>
+                    <div className="text-[11px] text-faint">{SOFTWARE_MANAGERS[p.manager] || p.manager}</div>
+                  </td>
+                  <td className="px-3 py-2 text-[12px]">
+                    <div className="truncate mono text-muted" title={p.installed_version}>{softwareVersionLabel(p.installed_version)}</div>
+                    {p.available_version && <div className="truncate text-[11px] text-brandhi" title={p.available_version}>{t('software.updateTo', { version: p.available_version })}</div>}
+                  </td>
+                  <td className="px-3 py-2 text-right">
+                    {pending(p) || (p.update_status && p.update_status !== 'missing' && !updatable(p))
+                      ? <span className={cx('text-[11.5px]', DEVICE_UPDATE_STATUS[p.update_status] || 'text-muted')}>{tEnum('dsw.status', p.update_status)}</span>
+                      : updatable(p) ? (
+                        <div className="flex items-center justify-end gap-2">
+                          {p.update_status === 'failed' && <span className="text-[11.5px] text-bad truncate" title={p.update_error}>{tEnum('dsw.status', 'failed')}</span>}
+                          {canUpdate && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => update([p.identifier])}>{t('dsw.update')}</Button>}
+                        </div>
+                      )
+                      : p.available_version ? <span className="text-[11.5px] text-faint">{t('dsw.viaPatches')}</span>
+                      : <span className="text-[11.5px] text-ok">{t('software.channels.current')}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {canInstall && (
+        <section>
+          <h3 className="text-[12px] font-semibold uppercase tracking-wide text-faint mb-2">{t('dsw.install.title')}</h3>
+          {!sources.length ? <p className="text-[12.5px] text-muted">{t('dsw.install.unsupported')}</p> : (
+            <div className="rounded-xl border border-line bg-card p-3 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-[150px] shrink-0 text-[12.5px] text-muted">{t('dsw.install.fromLibrary')}</span>
+                <Select aria-label={t('dsw.install.fromLibrary')} value={libraryPick} onChange={(e) => setLibraryPick(e.target.value)} className="flex-1 min-w-[200px]">
+                  <option value="">{installable.length ? t('dsw.install.pick') : t('dsw.install.libraryEmpty')}</option>
+                  {installable.map((p) => <option key={p.name + '\u0000' + p.publisher} value={p.name + '\u0000' + p.publisher}>{p.name + (p.publisher ? ' · ' + p.publisher : '')}</option>)}
+                </Select>
+                <Button size="sm" icon="download" disabled={!picked || !!busy} loading={busy === 'install' && !!picked}
+                  onClick={() => install({ manager: picked.manager, packageId: picked.package_id, name: picked.name })}>{t('software.missing.install')}</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-[150px] shrink-0 text-[12.5px] text-muted">{t('dsw.install.other')}</span>
+                {sources.length > 1 && (
+                  <Select aria-label={t('software.library.manager')} value={other.manager} onChange={(e) => setOther({ ...other, manager: e.target.value })} className="w-auto min-w-[110px]">
+                    {sources.map((m) => <option key={m} value={m}>{SOFTWARE_MANAGERS[m]}</option>)}
+                  </Select>
+                )}
+                {sources.length === 1 && <span className="text-[12.5px] text-ink">{SOFTWARE_MANAGERS[sources[0]]}</span>}
+                <input aria-label={t('software.library.packageId')} placeholder={t('software.library.packageId')} value={other.packageId}
+                  onChange={(e) => setOther({ ...other, packageId: e.target.value })} className={cx(inputCls, 'flex-1 min-w-[180px] mono')} />
+                <Button size="sm" variant="secondary" icon="download" disabled={!other.packageId.trim() || !!busy}
+                  onClick={() => install({ manager: other.manager, packageId: other.packageId.trim() })}>{t('software.missing.install')}</Button>
+              </div>
+              <p className="text-[11.5px] text-faint">{t('dsw.install.hint')}</p>
+              {canDirect && (
+                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <input type="checkbox" checked={runNow} onChange={(e) => setRunNow(e.target.checked)} className="h-4 w-4 accent-bad" />
+                  <span className="text-[12.5px] text-ink">{t('run.immediately')}</span>
+                  <span className="text-[11.5px] text-faint">{t('run.immediatelyHint')}</span>
+                </label>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+window.DeviceSoftware = DeviceSoftware;

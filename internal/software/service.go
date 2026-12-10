@@ -278,3 +278,35 @@ func (s *Service) ProposeInstall(ctx context.Context, name, publisher string, ag
 	}
 	return plan, nil
 }
+
+// ErrNotForDevice: the package manager does not install on this device's system.
+var ErrNotForDevice = errors.New("this package manager does not install on this device's operating system")
+
+// InstallOnDevice creates a job that installs one package on one device. It
+// waits for approval unless requireApproval is false, which the API passes only
+// for a person it lets skip approval, as for any job. name is what the job is
+// called; the package id is used when it is empty.
+func (s *Service) InstallOnDevice(ctx context.Context, agentID, manager, packageID, name, actor string, requireApproval bool) (*models.Job, error) {
+	a, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if manager == ManagerMSStore || ManagerOS(manager) != a.OS {
+		return nil, ErrNotForDevice
+	}
+	shell, script, err := InstallScript(a.OS, []Pkg{{Manager: manager, ID: packageID}})
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = packageID
+	}
+	j, err := s.jobs.Propose(ctx, agentID, shell, script, "Install "+name+" ("+manager+" "+packageID+")", actor, requireApproval, jobTimeoutSec)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.RecordSoftwareJob(ctx, j.ID, agentID, KindInstall, []string{AppPatchIdentifier(manager, packageID)}); err != nil {
+		return nil, err
+	}
+	return j, nil
+}

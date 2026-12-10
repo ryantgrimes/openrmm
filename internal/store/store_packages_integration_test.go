@@ -179,3 +179,71 @@ func TestPackageScanDueIntegration(t *testing.T) {
 		t.Fatal("a forgotten scan is not due")
 	}
 }
+
+// One device's Software tab: its packages with the state of each update, and
+// the library's packages for its system that it does not have.
+func TestDeviceSoftwareIntegration(t *testing.T) {
+	f := newSoftwareFixture(t)
+	ctx := f.ctx
+	got, err := f.st.DeviceSoftware(ctx, f.win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OS != "windows" || got.ScannedAt != nil || len(got.Packages) != 0 {
+		t.Fatalf("before a scan: %+v", got)
+	}
+	if err := f.st.ReplaceDevicePackages(ctx, f.win, "windows", []DevicePackage{
+		{Manager: "winget", PackageID: "Google.Chrome", Name: "Google Chrome", InstalledVersion: "159.0", AvailableVersion: "160.0"},
+		{Manager: "winget", PackageID: "7zip.7zip", Name: "7-Zip", InstalledVersion: "23.01"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []LibraryPackage{
+		{Name: "Mozilla Firefox", Publisher: "Mozilla", OS: "windows", Manager: "winget", PackageID: "Mozilla.Firefox"},
+		{Name: "Firefox", Publisher: "Mozilla", OS: "darwin", Manager: "brew-cask", PackageID: "firefox"},
+		// The device has this package under the name 7-Zip.
+		{Name: "7-Zip 23.01 (x64)", Publisher: "Igor Pavlov", OS: "windows", Manager: "winget", PackageID: "7zip.7zip"},
+	} {
+		if err := f.st.SetLibraryPackage(ctx, p, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = f.st.DeviceSoftware(ctx, f.win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ScannedAt == nil || len(got.Packages) != 2 || got.Packages[0].Name != "7-Zip" {
+		t.Fatalf("after a scan: %+v", got)
+	}
+	chrome := got.Packages[1]
+	if chrome.Identifier != "app:winget:Google.Chrome" || chrome.UpdateStatus != "missing" || chrome.AvailableVersion != "160.0" {
+		t.Fatalf("chrome = %+v", chrome)
+	}
+	if got.Packages[0].UpdateStatus != "" {
+		t.Fatalf("an up-to-date package has an update status: %+v", got.Packages[0])
+	}
+	// Chrome came from the scan into the library, and the device has it; the
+	// Mac's Firefox is for another system. Only Windows Firefox is offered.
+	if len(got.Installable) != 1 || got.Installable[0].PackageID != "Mozilla.Firefox" {
+		t.Fatalf("installable = %+v", got.Installable)
+	}
+
+	// Approving the update for this device shows on its row.
+	ids, err := f.st.AppPatchesFor(ctx, f.win, []string{"app:winget:Google.Chrome", "app:winget:7zip.7zip", "KB1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids["app:winget:Google.Chrome"] == "" {
+		t.Fatalf("app patches = %v", ids)
+	}
+	if _, err := f.st.SetApproval(ctx, ids["app:winget:Google.Chrome"], models.ScopeAgent, f.win, "approve", "manual", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = f.st.DeviceSoftware(ctx, f.win); got.Packages[1].UpdateStatus != models.PatchStatusApproved {
+		t.Fatalf("after approval: %+v", got.Packages[1])
+	}
+	// Another device's update is not this device's.
+	if ids, _ := f.st.AppPatchesFor(ctx, f.mac, []string{"app:winget:Google.Chrome"}); len(ids) != 0 {
+		t.Fatalf("mac got %v", ids)
+	}
+}

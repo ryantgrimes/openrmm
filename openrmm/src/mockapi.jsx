@@ -617,6 +617,11 @@ const api = {
     return POST('/api/software/install', { name, publisher: publisher || '', device_ids: deviceIds });
   },
   scanSoftware(deviceIds) { return POST('/api/software/scan', { device_ids: deviceIds }); },
+  deviceSoftware(id) { return GET('/api/devices/' + id + '/software'); },
+  updateDeviceSoftware(id, identifiers) { return POST('/api/devices/' + id + '/software/update', { identifiers }); },
+  installDeviceSoftware(id, { manager, packageId, name, runNow }) {
+    return POST('/api/devices/' + id + '/software/install', { manager, package_id: packageId, name: name || '', run_now: !!runNow });
+  },
 
   /* ---- patch management ---- */
   devicePatches(id) { return GET('/api/devices/' + id + '/patches'); },

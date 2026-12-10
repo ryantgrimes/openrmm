@@ -15,6 +15,9 @@ tag.
   system, learned from scans or set by hand, lets the Software tab propose
   installs on the devices that lack an application. Server-side only; no agent
   change. See docs/27-software-lifecycle.md.
+- **Software tab on each device.** Lists the device's packages with available
+  updates; update one or all on the spot, or install a package from the
+  library or by ID (approval-gated like Run script).
 - **Configurable execution timeout for scheduled tasks and jobs.** Scheduled
   tasks, ad-hoc script runs, library script runs, and bulk deployments now
   accept an optional `timeout_sec` (`5`–`86400` seconds, default `600`s / 10m),

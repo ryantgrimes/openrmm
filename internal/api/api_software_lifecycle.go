@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/p1ngu/rmm/internal/models"
+	"github.com/p1ngu/rmm/internal/patches"
 	"github.com/p1ngu/rmm/internal/software"
 	"github.com/p1ngu/rmm/internal/store"
 )
@@ -29,6 +30,12 @@ func (s *Server) softwareRoutes(r chi.Router) {
 	r.With(s.requirePermission(models.PermPatchesManage)).Delete("/software/library", s.deleteSoftwareLibrary)
 	r.With(s.requirePermission(models.PermPatchesManage)).Post("/software/scan", s.scanSoftware)
 	r.With(s.requirePermission(models.PermJobsCreate)).Post("/software/install", s.installSoftware)
+	// One device's Software tab.
+	r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}/software", s.getDeviceSoftware)
+	// Updating from the device is approving its update there and installing it
+	// now, which is what installing patches on a device already takes.
+	r.With(s.requirePermission(models.PermPatchesManage)).Post("/devices/{id}/software/update", s.updateDeviceSoftware)
+	r.With(s.requirePermission(models.PermJobsCreate)).Post("/devices/{id}/software/install", s.installDeviceSoftware)
 }
 
 func (s *Server) softwareReady(w http.ResponseWriter) bool {
@@ -221,4 +228,122 @@ func (s *Server) installSoftware(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AddAudit(r.Context(), actorOf(r), "software.install.propose", in.Name, alertAuditDetail(map[string]any{
 		"publisher": in.Publisher, "devices": len(ids), "jobs": plan.Jobs, "unsupported": len(plan.Unsupported)}))
 	writeJSON(w, http.StatusCreated, plan)
+}
+
+func (s *Server) getDeviceSoftware(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireAgent(w, r, id) {
+		return
+	}
+	out, err := s.store.DeviceSoftware(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// What can be installed is shown only to those who could install it.
+	if !hasPermission(r, models.PermJobsCreate) {
+		out.Installable = []store.LibraryPackage{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) updateDeviceSoftware(w http.ResponseWriter, r *http.Request) {
+	if !s.softwareReady(w) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !s.requireAgent(w, r, id) {
+		return
+	}
+	var in struct {
+		Identifiers []string `json:"identifiers"`
+	}
+	if err := decode(r, &in); err != nil || len(in.Identifiers) == 0 || len(in.Identifiers) > 200 {
+		writeErr(w, http.StatusBadRequest, "identifiers: between 1 and 200 application updates")
+		return
+	}
+	for _, ident := range in.Identifiers {
+		if _, _, ok := software.ParseAppPatchIdentifier(ident); !ok {
+			writeErr(w, http.StatusBadRequest, "not an application update: "+ident)
+			return
+		}
+	}
+	patchIDs, err := s.store.AppPatchesFor(r.Context(), id, in.Identifiers)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, ident := range in.Identifiers {
+		if patchIDs[ident] == "" {
+			writeErr(w, http.StatusNotFound, "no update is offered on this device for "+ident)
+			return
+		}
+	}
+	for _, ident := range in.Identifiers {
+		if _, err := s.store.SetApproval(r.Context(), patchIDs[ident], models.ScopeAgent, id, "approve", "manual", actorOf(r)); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	err = s.patches.DispatchInstall(r.Context(), id, in.Identifiers)
+	if errors.Is(err, patches.ErrNoApproved) {
+		writeErr(w, http.StatusConflict, "these updates are already being installed")
+		return
+	}
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	_ = s.store.AddAudit(r.Context(), actorOf(r), "software.update", id, alertAuditDetail(map[string]any{
+		"hostname": s.deviceHostname(r, id), "identifiers": in.Identifiers}))
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "updating", "identifiers": in.Identifiers})
+}
+
+func (s *Server) installDeviceSoftware(w http.ResponseWriter, r *http.Request) {
+	if !s.softwareReady(w) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !s.requireAgent(w, r, id) {
+		return
+	}
+	var in struct {
+		Manager   string `json:"manager"`
+		PackageID string `json:"package_id"`
+		Name      string `json:"name"`
+		RunNow    bool   `json:"run_now"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	in.Manager, in.PackageID, in.Name = strings.TrimSpace(in.Manager), strings.TrimSpace(in.PackageID), strings.TrimSpace(in.Name)
+	if !software.ValidPackageID(in.Manager, in.PackageID) {
+		writeErr(w, http.StatusBadRequest, "package_id is not a valid "+in.Manager+" package id")
+		return
+	}
+	// As for any job: approval is skipped only where the instance allows it
+	// and this person may.
+	require := !(in.RunNow && s.mayRunUnapproved(r))
+	job, err := s.software.InstallOnDevice(r.Context(), id, in.Manager, in.PackageID, in.Name, actorOf(r), require)
+	if errors.Is(err, software.ErrNotForDevice) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	_ = s.store.AddAudit(r.Context(), actorOf(r), "software.install", id, alertAuditDetail(map[string]any{
+		"hostname": s.deviceHostname(r, id), "manager": in.Manager, "package_id": in.PackageID, "job": job.ID, "requires_approval": require}))
+	writeJSON(w, http.StatusCreated, job)
+}
+
+// deviceHostname names a device in an audit detail that carries more than the
+// name (deviceAuditLabel is the detail itself).
+func (s *Server) deviceHostname(r *http.Request, agentID string) string {
+	if a, err := s.store.GetAgent(r.Context(), agentID); err == nil && a != nil {
+		return a.Hostname
+	}
+	return ""
 }

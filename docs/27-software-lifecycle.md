@@ -56,6 +56,21 @@ system the application has a source for, and lack it. **Install** proposes one
 install job per device. Nothing runs until the jobs are approved, as with any
 proposed job.
 
+## From the device
+
+A device's **Software** tab lists what its package manager manages there, with
+the version installed and any update offered.
+
+- **Update** (one application, or all of them) approves that update for this
+  device and installs it now. It takes `patches.manage`, as installing patches
+  on a device does, and is recorded as a patch approval. Linux packages are
+  updated through the OS patches and say so.
+- **Install** puts a package on this device: one from the install library for
+  its system, or any package ID typed in. It creates a job that waits for
+  approval, like Run script; a person allowed to skip approval can run it at
+  once. It takes `jobs.create`.
+- **Scan now** refreshes the list without waiting for the daily scan.
+
 ## API
 
 | Method | Path | Permission |
@@ -66,6 +81,9 @@ proposed job.
 | GET    | `/api/software/missing?name=&publisher=` (+ scope filters) | `reports.view` |
 | POST   | `/api/software/install` `{name, publisher, device_ids}` | `jobs.create` |
 | POST   | `/api/software/scan` `{device_ids}` | `patches.manage` |
+| GET    | `/api/devices/{id}/software` | `devices.view` |
+| POST   | `/api/devices/{id}/software/update` `{identifiers}` | `patches.manage` |
+| POST   | `/api/devices/{id}/software/install` `{manager, package_id, name, run_now}` | `jobs.create` |
 
 `GET /api/software` gains `channels`, `outdated` and `installable_on` per
 application; `GET /api/software/installs` gains `manager`, `package_id` and
