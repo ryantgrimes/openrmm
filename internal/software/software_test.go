@@ -292,9 +292,14 @@ func TestInstallTypeFix(t *testing.T) {
 	download := strings.Index(script, "download --id 'Microsoft.PowerShell'")
 	provision := strings.Index(script, "Add-AppxProvisionedPackage")
 	check := strings.Index(script, "Get-AppxProvisionedPackage")
-	uninstall := strings.Index(script, "msiexec.exe")
+	uninstall := strings.Index(script, "$why = Remove-PwshOld")
 	if download < 0 || !(download < provision && provision < check && check < uninstall) {
 		t.Errorf("fix steps out of order (download %d, provision %d, check %d, uninstall %d)", download, provision, check, uninstall)
+	}
+	// The .exe installer's own entry is removed through its cached copy, not
+	// only its MSI, which would leave winget seeing the old version.
+	if !strings.Contains(script, "'/uninstall', '/quiet', '/norestart'") || !strings.Contains(script, "msiexec.exe") {
+		t.Error("the fix does not remove both kinds of old install")
 	}
 	if !strings.Contains(script, "function Report(") || !strings.Contains(script, "Report $ident $ok $detail") {
 		t.Error("the fix does not report its result")

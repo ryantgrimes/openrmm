@@ -52,7 +52,7 @@ without approval, since the update was approved:
 
 | Package | Fix |
 |---|---|
-| `Microsoft.PowerShell` | PowerShell 7.7 and later ship only as MSIX. winget downloads the current MSIX (checking its hash), it is provisioned for every user of the PC, and only once it is there is the old MSI removed. Each person gets it at their next sign-in. |
+| `Microsoft.PowerShell` | PowerShell 7.7 and later ship only as MSIX. winget downloads the current MSIX (checking its hash), it is provisioned for every user of the PC, and only once it is there is the old install removed: what PowerShell's .exe installer registered (through its cached copy, which removes its MSI with it), then any MSI left. Each person gets it at their next sign-in. |
 
 A device gets at most one fix per package in 30 days, so a fix that fails is
 not repeated; its reason shows on the update like any failure. While the fix

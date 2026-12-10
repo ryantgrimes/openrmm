@@ -47,8 +47,16 @@ func InstallTypeFix(identifier, detail string) (shell, script string, ok bool) {
 // powershellMSIXFix switches PowerShell 7 from the machine-wide MSI to the
 // MSIX. winget downloads the current MSIX and checks its hash; the MSIX is
 // installed for every user of the PC (provisioned: it appears at each
-// person's next sign-in) and checked, and only then is the MSI removed, so a
-// failure before that leaves the PC with the PowerShell it had.
+// person's next sign-in) and checked, and only then is the old install
+// removed, so a failure before that leaves the PC with the PowerShell it had.
+//
+// The old install is removed the way it was made. PowerShell's .exe installer
+// (which winget uses) wraps the MSI and registers itself as well, as
+// "PowerShell 7.x.y.0-x64" with its copy in the Package Cache; it is
+// uninstalled through that copy, which removes its MSI with it. Removing only
+// the MSI would leave that entry behind, and winget would go on seeing
+// PowerShell 7.6 and offering the update. Any MSI left after that is removed
+// with msiexec.
 func powershellMSIXFix() string {
 	ident := AppPatchIdentifier(ManagerWinget, "Microsoft.PowerShell")
 	return windowsResultPS() + `$ErrorActionPreference = 'Continue'
@@ -57,11 +65,7 @@ $ident = '` + ident + `'
 function Done($ok, $detail) { if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }; Report $ident $ok $detail; exit 0 }
 if (-not $w) { Done $false 'winget is not installed' }
 
-$keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-$msi = @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
-  Where-Object { $_.DisplayName -like 'PowerShell 7*' -and $_.WindowsInstaller -eq 1 -and $_.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$' })
-"Installed by MSI: " + $(if ($msi.Count) { ($msi | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ' } else { 'none' })
-
+` + powershellOldInstallPS + `
 # 1. The current MSIX, downloaded and hash-checked by winget.
 $dir = Join-Path $env:windir ('Temp\openrmm-fix-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -87,12 +91,41 @@ $prov = Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq '
 if (-not $prov) { Done $false 'the MSIX is not installed after provisioning; the MSI was left in place' }
 "MSIX provisioned: $($prov.Version)"
 
-# 3. Only now, the old MSI.
-foreach ($m in $msi) {
-  $p = Start-Process -FilePath msiexec.exe -ArgumentList @('/x', $m.PSChildName, '/qn', '/norestart') -Wait -PassThru
-  if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Done $false ("the MSIX is installed, but removing $($m.DisplayName) $($m.DisplayVersion) failed: msiexec exit code $($p.ExitCode)") }
-  "Removed $($m.DisplayName) $($m.DisplayVersion)"
-}
+# 3. Only now, the old install.
+$why = Remove-PwshOld
+if ($why) { Done $false ('the MSIX is installed, but ' + $why) }
 Done $true ''
 `
 }
+
+// powershellOldInstallPS finds the PowerShell 7 installed the old way and
+// defines Remove-PwshOld, which removes it: first what PowerShell's .exe
+// installer registered (through its cached copy, which removes its MSI too),
+// then any MSI still there. It writes what it removed to the host, so its only
+// output is its answer: an empty string when all is gone, otherwise why not.
+const powershellOldInstallPS = `$keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+function Get-PwshExe { @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like 'PowerShell 7*' -and "$($_.QuietUninstallString)" -match '"([^"]*\\PowerShell-[0-9][^"\\]*\.exe)"' }) }
+function Get-PwshMsi { @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like 'PowerShell 7*' -and $_.WindowsInstaller -eq 1 -and $_.PSChildName -match '^\{[0-9A-Fa-f-]{36}\}$' }) }
+function Remove-PwshOld {
+  foreach ($e in Get-PwshExe) {
+    $null = "$($e.QuietUninstallString)" -match '"([^"]*\\PowerShell-[0-9][^"\\]*\.exe)"'
+    $exe = $Matches[1]
+    if (-not (Test-Path -LiteralPath $exe)) { return "removing $($e.DisplayName) failed: its installer is no longer at $exe" }
+    $p = Start-Process -FilePath $exe -ArgumentList @('/uninstall', '/quiet', '/norestart') -Wait -PassThru
+    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { return "removing $($e.DisplayName) failed: exit code $($p.ExitCode)" }
+    Write-Host "Removed $($e.DisplayName)"
+  }
+  foreach ($m in Get-PwshMsi) {
+    $p = Start-Process -FilePath msiexec.exe -ArgumentList @('/x', $m.PSChildName, '/qn', '/norestart') -Wait -PassThru
+    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { return "removing $($m.DisplayName) $($m.DisplayVersion) failed: msiexec exit code $($p.ExitCode)" }
+    Write-Host "Removed $($m.DisplayName) $($m.DisplayVersion)"
+  }
+  $left = @(Get-PwshExe) + @(Get-PwshMsi)
+  if ($left.Count) { return 'still installed: ' + (($left | ForEach-Object { $_.DisplayName }) -join ', ') }
+  ''
+}
+$old = @(Get-PwshExe) + @(Get-PwshMsi)
+"Installed the old way: " + $(if ($old.Count) { ($old | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join ', ' } else { 'none' })
+`
