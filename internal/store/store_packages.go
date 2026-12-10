@@ -140,8 +140,12 @@ func (s *Store) ReplaceDevicePackages(ctx context.Context, agentID, goos string,
 	}
 	// Learn the library from what is installed: the package that put each
 	// catalog entry on this device installs it on others of the same OS. A
-	// package chosen by hand is never replaced by one learned here, and the
-	// Microsoft Store's are not learned, because a job cannot install them.
+	// package chosen by hand is never replaced by one learned here. Only
+	// winget and Homebrew packages are learned: those are applications. An apt
+	// or dnf package is usually a part of the system (a library, a tool), and
+	// learning them filled the install list of a Linux device with hundreds of
+	// them; one can still be chosen by hand. The Microsoft Store's are not
+	// learned because a job cannot install them.
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO software_packages (id, name, publisher, os, manager, package_id, source)
 		SELECT DISTINCT ON (dp.name, e.publisher) gen_random_uuid(), dp.name, e.publisher, $2, dp.manager, dp.package_id, 'scan'
@@ -153,7 +157,7 @@ func (s *Store) ReplaceDevicePackages(ctx context.Context, agentID, goos string,
 				CASE WHEN jsonb_typeof(inv.data->'software')='array' THEN inv.data->'software' ELSE '[]'::jsonb END) AS sw
 			WHERE inv.agent_id=$1
 		) e ON e.name = dp.name
-		WHERE dp.agent_id=$1 AND dp.manager <> 'msstore'
+		WHERE dp.agent_id=$1 AND dp.manager IN ('winget','brew-cask')
 		ORDER BY dp.name, e.publisher, dp.manager, dp.package_id
 		ON CONFLICT (name, publisher, os) DO UPDATE SET manager=EXCLUDED.manager, package_id=EXCLUDED.package_id, updated_at=now()
 		WHERE software_packages.source='scan'`, agentID, goos); err != nil {

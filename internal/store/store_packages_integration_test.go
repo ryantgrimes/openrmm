@@ -124,6 +124,15 @@ func TestDevicePackagesIntegration(t *testing.T) {
 	if lib, _ := f.st.LibraryFor(ctx, "Windows Terminal", ""); len(lib) != 0 {
 		t.Fatalf("learned a store package: %+v", lib)
 	}
+	// Nor are a Linux machine's apt packages: they are parts of the system.
+	if err := f.st.ReplaceDevicePackages(ctx, f.mineAgentID, "linux", []DevicePackage{
+		{Manager: "apt", PackageID: "nginx", Name: "nginx", InstalledVersion: "1.25.0"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if lib, _ := f.st.LibraryFor(ctx, "nginx", "nginx"); len(lib) != 0 {
+		t.Fatalf("learned an apt package: %+v", lib)
+	}
 }
 
 func TestSoftwareMissingIntegration(t *testing.T) {

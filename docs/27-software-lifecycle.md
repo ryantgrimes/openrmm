@@ -46,7 +46,8 @@ already in the OS patch scan and are not duplicated.
 
 The install source says how an application is installed on each system:
 a package manager and a package ID. Scans learn it from devices that already
-have the application through a package manager; a person with
+have the application through winget or Homebrew (not apt or dnf, whose
+packages are mostly parts of the system); a person with
 `patches.manage` can set or change it, and a source set by hand is never
 replaced by a scan. Microsoft Store packages are not learned: a job cannot
 install them.
