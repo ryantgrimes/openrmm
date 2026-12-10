@@ -615,6 +615,13 @@ function SoftwareScreen({ navigate }) {
 
 window.SoftwareScreen = SoftwareScreen;
 
+// Which view a device's Software tab opens on is a choice each person makes
+// once, kept in this browser: "Needs update" unless they turned that off.
+const DEVICE_SOFTWARE_DEFAULT_KEY = 'rmm-device-software-updates-first';
+function deviceSoftwareOpensOnUpdates() {
+  try { return localStorage.getItem(DEVICE_SOFTWARE_DEFAULT_KEY) !== 'false'; } catch (e) { return true; }
+}
+
 // The managers whose updates a software job applies. apt and dnf packages are
 // the operating system's, and are updated through its patches.
 const SOFTWARE_UPDATABLE = ['winget', 'brew-cask'];
@@ -639,6 +646,12 @@ function DeviceSoftware({ device }) {
   const sources = SOFTWARE_SOURCE_MANAGERS.filter(([, os]) => os === device.os).map(([m]) => m);
   const [other, setOther] = useState({ manager: sources[0] || '', packageId: '' });
   const [runNow, setRunNow] = useState(false);
+  const [updatesFirst, setUpdatesFirst] = useState(deviceSoftwareOpensOnUpdates);
+  const [onlyUpdates, setOnlyUpdates] = useState(updatesFirst);
+  const rememberDefault = (on) => {
+    setUpdatesFirst(on);
+    try { localStorage.setItem(DEVICE_SOFTWARE_DEFAULT_KEY, on ? 'true' : 'false'); } catch (e) {}
+  };
 
   const data = swQ.data;
   const packages = data?.packages || [];
@@ -646,6 +659,9 @@ function DeviceSoftware({ device }) {
   const updatable = (p) => !!p.available_version && SOFTWARE_UPDATABLE.includes(p.manager);
   const pending = (p) => p.update_status === 'approved' || p.update_status === 'installing';
   const offered = packages.filter((p) => updatable(p) && !pending(p));
+  // Needs update: an update is offered, or the last attempt failed.
+  const needsUpdate = packages.filter((p) => p.available_version || p.update_status === 'failed');
+  const shown = onlyUpdates ? needsUpdate : packages;
 
   const update = async (identifiers) => {
     setBusy('update');
@@ -687,6 +703,21 @@ function DeviceSoftware({ device }) {
 
   return (
     <div className="space-y-5">
+      <div className="flex items-center gap-3 flex-wrap">
+        <div role="group" aria-label={t('dsw.filter.label')} className="inline-flex rounded-lg border border-line bg-card p-0.5">
+          {[[true, t('dsw.filter.updates'), needsUpdate.length], [false, t('dsw.filter.all'), packages.length]].map(([value, label, count]) => (
+            <button key={String(value)} type="button" aria-pressed={onlyUpdates === value} onClick={() => setOnlyUpdates(value)}
+              className={cx('px-2.5 py-1 rounded-md text-[12px] transition-colors', onlyUpdates === value ? 'bg-brandsoft text-ink' : 'text-muted hover:text-ink')}>
+              {label} <span className="tabular text-faint">{count}</span>
+            </button>
+          ))}
+        </div>
+        <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[12px] text-muted" title={t('dsw.filter.defaultHint')}>
+          <Toggle checked={updatesFirst} onChange={rememberDefault} />
+          {t('dsw.filter.default')}
+        </label>
+      </div>
+
       <div className="flex items-center gap-2 flex-wrap">
         <span className={cx('text-[12.5px]', data.unavailable ? 'text-warn' : 'text-muted')} title={data.scanned_at ? fmtTime(data.scanned_at) : undefined}>{scanLine}</span>
         <div className="flex-1" />
@@ -695,7 +726,9 @@ function DeviceSoftware({ device }) {
       </div>
 
       <div className="rounded-xl border border-line bg-card overflow-hidden">
-        {!packages.length ? <EmptyState icon="package" title={t('dsw.empty.title')} msg={t('dsw.empty.msg')} /> : (
+        {!packages.length ? <EmptyState icon="package" title={t('dsw.empty.title')} msg={t('dsw.empty.msg')} />
+          : !shown.length ? <EmptyState icon="check" title={t('dsw.noUpdates.title')} msg={t('dsw.noUpdates.msg')}
+              action={<Button size="sm" variant="secondary" onClick={() => setOnlyUpdates(false)}>{t('dsw.filter.showAll')}</Button>} /> : (
           <table className="w-full text-left table-fixed">
             <thead>
               <tr className="text-[11px] uppercase tracking-wide text-faint border-b border-line">
@@ -706,11 +739,12 @@ function DeviceSoftware({ device }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {packages.map((p) => (
+              {shown.map((p) => (
                 <tr key={p.identifier}>
                   <td className="px-3 py-2">
                     <div className="truncate text-[13px] text-ink" title={p.name}>{p.name}</div>
                     <div className="md:hidden truncate text-[11.5px] text-faint mono">{p.package_id}</div>
+                    {p.update_status === 'failed' && p.update_error && <div className="text-[11.5px] text-bad break-words">{p.update_error}</div>}
                   </td>
                   <td className="px-3 py-2 hidden md:table-cell">
                     <div className="truncate text-[12px] text-muted mono" title={p.package_id}>{p.package_id}</div>

@@ -245,6 +245,10 @@ func TestScriptsReportEachPackage(t *testing.T) {
 	if !strings.Contains(script, "WindowsApps") || !strings.Contains(script, "upgrade --id 'Google.Chrome' --exact") {
 		t.Errorf("windows update script:\n%s", script)
 	}
+	// A failure says why, in winget's words.
+	if !strings.Contains(script, "function Reason(") || !strings.Contains(script, "(Reason $out $code)") {
+		t.Errorf("windows update script does not explain failures:\n%s", script)
+	}
 	_, script, _ = UpdateScript("darwin", []Pkg{{ManagerBrewCask, "firefox"}})
 	// Homebrew refuses to run as root; the script runs it as its owner.
 	if !strings.Contains(script, `sudo -u "$owner"`) {

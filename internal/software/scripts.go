@@ -208,6 +208,13 @@ func actionScript(goos string, pkgs []Pkg, install bool) (string, string, error)
 		b.WriteString(wingetPS)
 		b.WriteString(`function Report($id, $ok, $detail) { "` + resultMarker + `$id` + "`t" + `$(if ($ok) { 'ok' } else { 'fail' })` + "`t" + `$detail" }
 `)
+		// Why winget failed, in its own words: the last line of its output that
+		// says something ("the install technology is different…"), so the
+		// failure explains itself on the device's Software tab.
+		b.WriteString("function Reason($out, $code) { $l = @(($out -split \"[`r`n]+\") | ForEach-Object { $_.Trim() } | " +
+			"Where-Object { $_ -match '[A-Za-z]{3}' -and $_ -notmatch '^##' }); $m = ''; " +
+			"if ($l.Count) { $m = ($l[-1] -replace \"`t\", ' ') }; if ($m.Length -gt 300) { $m = $m.Substring(0, 300) }; " +
+			"if ($m) { 'winget exit code ' + $code + ': ' + $m } else { 'winget exit code ' + $code } }\n")
 		for _, p := range pkgs {
 			ident := AppPatchIdentifier(p.Manager, p.ID)
 			if !install {
@@ -215,7 +222,7 @@ func actionScript(goos string, pkgs []Pkg, install bool) (string, string, error)
   $out = & $w upgrade --id '%[2]s' --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
   $code = $LASTEXITCODE
   # -1978335189: no newer version applies, which leaves the package current.
-  if ($code -eq 0 -or $code -eq -1978335189) { Report '%[1]s' $true '' } else { $out; Report '%[1]s' $false ('winget exit code ' + $code) }
+  if ($code -eq 0 -or $code -eq -1978335189) { Report '%[1]s' $true '' } else { $out; Report '%[1]s' $false (Reason $out $code) }
 }
 `, ident, p.ID)
 			} else {
@@ -228,7 +235,7 @@ func actionScript(goos string, pkgs []Pkg, install bool) (string, string, error)
     $code = $LASTEXITCODE
   }
   # -1978335135: the package is already installed.
-  if ($code -eq 0 -or $code -eq -1978335135) { Report '%[1]s' $true '' } else { $out; Report '%[1]s' $false ('winget exit code ' + $code) }
+  if ($code -eq 0 -or $code -eq -1978335135) { Report '%[1]s' $true '' } else { $out; Report '%[1]s' $false (Reason $out $code) }
 }
 `, ident, p.ID)
 			}
