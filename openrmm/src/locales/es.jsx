@@ -704,6 +704,7 @@
   'audit.res.role': 'Rol',
   'audit.res.script': 'Script',
   'audit.res.script.category': 'Categoría de script',
+  'audit.res.script_variable': 'Variable de script',
   'audit.res.user': 'Usuario',
   'audit.res.user.password': 'Contraseña',
   'audit.res.user.role': 'Rol del usuario',

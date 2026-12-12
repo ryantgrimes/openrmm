@@ -249,6 +249,20 @@ cursor: the trail is append-only and newest-first, so an offset drifts while
 others work. `next_cursor` is present only when there is more to read. A caller
 with a restricted access scope gets **403** — the trail is global.
 
+Configuration changes are recorded as `<object>.create`, `<object>.update`
+and `<object>.delete` for checks (`check`), scheduled tasks (`task`), library
+scripts (`script`), clients (`client`) and sites (`site`); `policy.create` and
+`policy.delete` join the existing policy entries, `group.create` the
+department ones, and `device.update` records a change to a device's
+description or note. An update entry lists the fields that changed in
+`changed`, never their values: script bodies, check settings and notes can hold
+credentials and stay on the object. Server alert rules keep their
+`alert_rule.*` entries. Each proposal from AI Chat or MCP is recorded when it
+is created, with the assistant as the actor (`ai:` and the user): `check`,
+`task`, `script`, `policy`, `patch.policy` and `script_variable` with
+`.propose`, `<kind>.edit.propose` for an edit proposal, and
+`device_operation.propose` for a proposed move or deletion of devices.
+
 Export links are minted by the console and by the AI's report tools. Nothing is
 stored: fetching the link re-runs its query against the caller's **current**
 access, so a link fails with **403** for another account or after the caller's

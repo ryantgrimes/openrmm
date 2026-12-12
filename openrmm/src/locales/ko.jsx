@@ -681,6 +681,7 @@
   'audit.res.role': "역할",
   'audit.res.script': "스크립트",
   'audit.res.script.category': "스크립트 분류",
+  'audit.res.script_variable': "스크립트 변수",
   'audit.res.user': "사용자",
   'audit.res.user.password': "비밀번호",
   'audit.res.user.role': "사용자 역할",

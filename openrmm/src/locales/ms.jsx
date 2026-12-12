@@ -681,6 +681,7 @@
   'audit.res.role': "Peranan",
   'audit.res.script': "Skrip",
   'audit.res.script.category': "Kategori skrip",
+  'audit.res.script_variable': "Pemboleh ubah skrip",
   'audit.res.user': "Pengguna",
   'audit.res.user.password': "Kata laluan",
   'audit.res.user.role': "Peranan pengguna",

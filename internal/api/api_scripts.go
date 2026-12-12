@@ -214,6 +214,7 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.RegisterScriptCategory(r.Context(), out.Category)
+	s.auditConfig(r, "script.create", out.ID, scriptAuditDetail(out))
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -284,6 +285,9 @@ func (s *Server) updateScriptFields(w http.ResponseWriter, r *http.Request, regi
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	if changed := changedFieldNames(scriptAuditFields(existing, out)); len(changed) > 0 {
+		s.auditConfig(r, "script.update", out.ID, map[string]any{"name": out.Name, "changed": changed})
+	}
 	if registerCategory {
 		s.store.RegisterScriptCategory(r.Context(), out.Category)
 	}
@@ -294,10 +298,16 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUnrestricted(w, r, "the global script library") {
 		return
 	}
-	if err := s.store.DeleteScript(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	detail := map[string]any{}
+	if sc, err := s.store.GetScript(r.Context(), id); err == nil {
+		detail["name"] = sc.Name
+	}
+	if err := s.store.DeleteScript(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditConfig(r, "script.delete", id, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

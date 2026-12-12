@@ -77,6 +77,9 @@ func proposePatchPolicy(ctx context.Context, tc ToolContext, args json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	tc.auditProposal(ctx, tc.Store, "patch.policy.propose", review.Policy.ID, map[string]any{
+		"name": review.Policy.Name, "scopes": len(review.Assignments), "excluded": len(review.Exclusions),
+	})
 	return map[string]any{
 		"id":       review.Policy.ID,
 		"kind":     "patch_policy",

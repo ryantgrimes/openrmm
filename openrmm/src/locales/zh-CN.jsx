@@ -704,6 +704,7 @@
   'audit.res.role': '角色',
   'audit.res.script': '脚本',
   'audit.res.script.category': '脚本类别',
+  'audit.res.script_variable': '脚本变量',
   'audit.res.user': '用户',
   'audit.res.user.password': '密码',
   'audit.res.user.role': '用户角色',

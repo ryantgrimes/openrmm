@@ -681,6 +681,7 @@
   'audit.res.role': "Роль",
   'audit.res.script': "Скрипт",
   'audit.res.script.category': "Категория скриптов",
+  'audit.res.script_variable': "Переменная скрипта",
   'audit.res.user': "Пользователь",
   'audit.res.user.password': "Пароль",
   'audit.res.user.role': "Роль пользователя",

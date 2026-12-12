@@ -710,6 +710,7 @@
   'audit.res.role': 'Papel',
   'audit.res.script': 'Script',
   'audit.res.script.category': 'Categoria de script',
+  'audit.res.script_variable': 'Variável de script',
   'audit.res.user': 'Usuário',
   'audit.res.user.password': 'Senha',
   'audit.res.user.role': 'Papel do usuário',

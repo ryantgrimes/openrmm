@@ -178,6 +178,7 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditConfig(r, "group.create", g.ID, map[string]any{"name": g.Name, "site_id": in.SiteID})
 	writeJSON(w, http.StatusCreated, g)
 }
 

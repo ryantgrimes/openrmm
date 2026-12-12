@@ -140,6 +140,16 @@ tag.
 
 ### Fixed
 
+- **Every configuration change is audited.** Creating, editing and deleting
+  checks, scheduled tasks, library scripts, clients and sites, creating and
+  deleting policies, creating departments and changing a device's description
+  or note left no audit entry. Each now records who did it and what it
+  touched: `check.create`, `task.update`, `script.delete`, `client.update`,
+  `policy.create`, `group.create`, `device.update` and so on. An edit lists the
+  fields that changed, never their content. Proposals from AI Chat and MCP
+  (checks, tasks, library scripts, policies, patch policies, script variables,
+  edit proposals and device moves or deletions) are recorded when they are
+  made, as `job.propose` already was for jobs.
 - **Creating and deleting a user account is audited.** `user.create` records
   who created the account, its role, how many access scopes it starts with and
   whether it starts with full fleet access (no scopes). `user.delete` records

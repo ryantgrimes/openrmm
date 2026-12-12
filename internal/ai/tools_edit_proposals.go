@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/p1ngu/rmm/internal/autonomy"
@@ -411,6 +412,22 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 	if err != nil {
 		return nil, err
 	}
+	editedFields := make([]string, 0, len(in.Fields))
+	for k := range in.Fields {
+		editedFields = append(editedFields, k)
+	}
+	sort.Strings(editedFields)
+	detail := map[string]any{"name": t.Name, "target_id": in.ID, "fields": editedFields}
+	for key, n := range map[string]int{
+		"attach": len(in.Attach), "detach": len(in.Detach),
+		"add_assignments": len(in.AddAssignments), "remove_assignments": len(in.RemoveAssignments),
+		"exclude_devices": len(in.ExcludeDevices), "include_devices": len(in.IncludeDevices),
+	} {
+		if n > 0 {
+			detail[key] = n
+		}
+	}
+	tc.auditProposal(ctx, tc.Store, kind+".edit.propose", p.ID, detail)
 	return map[string]any{"proposal_id": p.ID, "kind": kind, "target_id": in.ID, "name": t.Name, "status": models.EditPending, "message": editProposalNotice}, nil
 }
 

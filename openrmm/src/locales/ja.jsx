@@ -704,6 +704,7 @@
   'audit.res.role': 'ロール',
   'audit.res.script': 'スクリプト',
   'audit.res.script.category': 'スクリプトカテゴリ',
+  'audit.res.script_variable': 'スクリプト変数',
   'audit.res.user': 'ユーザー',
   'audit.res.user.password': 'パスワード',
   'audit.res.user.role': 'ユーザーのロール',
