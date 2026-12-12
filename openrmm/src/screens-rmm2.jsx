@@ -602,9 +602,10 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
     } finally { setBusy(false); }
   };
   const state = (row) => (awaitingReview(row) ? t('pol.reviewWillApprove') : row.enabled ? t('pol.reviewOn') : t('pol.reviewStaysOff'));
-  const tasks = review?.tasks || [], checks = review?.checks || [], scopes = review?.assignments || [];
+  const tasks = review?.tasks || [], checks = review?.checks || [], cfTasks = review?.check_failure_tasks || [], scopes = review?.assignments || [];
+  const reviewCheckNames = {}; checks.forEach((c) => reviewCheckNames[c.id] = c.name);
   return (
-    <ReviewModal open onClose={onClose} busy={busy} error={error}
+    <ReviewModal open onClose={onClose} busy={busy} error={error} confirmDisabled={!review || !review.fingerprint}
       title={t('pol.activateTitle', { name: policy.name })} intro={t('pol.activateIntro')} confirmLabel={t('pol.activate')}
       onConfirm={activate}>
       {!review ? <Skeleton className="h-24 w-full" /> : (
@@ -633,6 +634,15 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
                 <CheckReview check={c} target={policy.name} />
               </div>))}</div> : <p className="text-[12.5px] text-faint">{t('pol.reviewNone')}</p>}
           </ReviewSection>
+          {cfTasks.length > 0 && (
+            <ReviewSection title={t('pol.reviewCheckFailureTasks')}>
+              <div className="space-y-3">{cfTasks.map((task) => (
+                <div key={task.id} className="rounded-xl border border-line p-3">
+                  <div className="flex items-center gap-2 mb-1"><span className="text-[13px] font-medium text-ink">{task.name}</span><span className="text-[11px] text-faint">{state(task)}</span></div>
+                  <TaskReview task={task} checkNames={reviewCheckNames} />
+                </div>))}</div>
+            </ReviewSection>
+          )}
         </>
       )}
     </ReviewModal>
@@ -695,7 +705,8 @@ function PolicyDetail({ policy, onClose, onSaved }) {
   // An AI proposal awaiting review stays where it was proposed.
   const allChecksQ = useQuery(['checks-attachable'], () => canChecks ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
   const allTasksQ = useQuery(['tasks-attachable'], () => canTasks ? api.listTasks() : Promise.resolve({ tasks: [] }), { invalidateOn: ['tasks'] });
-  const attachable = (items) => (items || []).filter((x) => !awaitingReview(x) && !(x.attachments || []).some((a) => a.policy_id === policy.id));
+  // A task that runs on check failure has no targets, so a policy cannot include it.
+  const attachable = (items) => (items || []).filter((x) => !awaitingReview(x) && x.schedule_kind !== 'on_check_failure' && !(x.attachments || []).some((a) => a.policy_id === policy.id));
   const includeExisting = async (kind, id) => {
     if (!id) return;
     try {

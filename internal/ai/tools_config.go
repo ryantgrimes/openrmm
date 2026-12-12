@@ -126,6 +126,11 @@ type proposedTaskArgs struct {
 	RunAtMinutes []int                     `json:"run_at_minutes"`
 	Timezone     string                    `json:"timezone"`
 	TimeoutSec   models.OptionalTimeoutSec `json:"timeout_sec"`
+	// on_check_failure only (propose_task): the checks it runs for.
+	TriggerCheckIDs    []string `json:"trigger_check_ids"`
+	TriggerOnWarning   bool     `json:"trigger_on_warning"`
+	TriggerCooldownSec int      `json:"trigger_cooldown_sec"`
+	TriggerMaxRuns     int      `json:"trigger_max_runs"`
 }
 
 // task builds the proposed task, switched off and attributed, through the
@@ -150,6 +155,8 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 		ScheduleKind: in.ScheduleKind, IntervalSec: in.IntervalSec,
 		RunAtMinute: in.RunAtMinute, DaysOfWeek: in.DaysOfWeek, RunAtMinutes: in.RunAtMinutes,
 		Timezone: in.Timezone, TimeoutSec: timeoutSec,
+		TriggerCheckIDs: in.TriggerCheckIDs, TriggerOnWarning: in.TriggerOnWarning,
+		TriggerCooldownSec: in.TriggerCooldownSec, TriggerMaxRuns: in.TriggerMaxRuns,
 		// Not negotiable, and not a default the model can override: the schema
 		// itself refuses an enabled proposal that nobody has reviewed.
 		Enabled:    false,
@@ -172,6 +179,9 @@ func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, err
+	}
+	if in.ScheduleKind == models.ScheduleCheckFailure {
+		return proposeCheckFailureTask(ctx, tc, in.AgentID, in.PolicyID, in.proposedTaskArgs)
 	}
 	agentID, policyID, err := tc.targetOwner(ctx, in.AgentID, in.PolicyID)
 	if err != nil {
@@ -434,6 +444,9 @@ func proposePolicy(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 	}
 	placeholder := "proposal"
 	for i, ta := range in.Tasks {
+		if ta.ScheduleKind == models.ScheduleCheckFailure {
+			return nil, fmt.Errorf("task %d: a policy cannot carry a task that runs on check failure; propose it on its own with propose_task", i+1)
+		}
 		t, err := ta.task(tc)
 		if err != nil {
 			return nil, fmt.Errorf("task %d: %w", i+1, err)
@@ -520,6 +533,11 @@ func listTasksTool(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 			return nil, err
 		}
 		tasks[i].SingleAgentID, tasks[i].SinglePolicyID = models.SingleTarget(tasks[i].Attachments)
+		if len(tasks[i].TriggerCheckIDs) > 0 && tc.ScopeUserID != "" {
+			if tasks[i].TriggerCheckIDs, err = tc.visibleTriggerCheckIDs(ctx, tasks[i].TriggerCheckIDs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return tasks, nil
 }

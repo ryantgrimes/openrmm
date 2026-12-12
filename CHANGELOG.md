@@ -95,6 +95,35 @@ tag.
   server/worker instances together before configuring routes. Thanks to
   Kevin-Nexio for the contribution in
   [#324](https://github.com/openrmm-project/openrmm/pull/324).
+- **Tasks that run on check failure (#350).** A scheduled task can now use
+  the trigger **On check failure** (`schedule_kind` `on_check_failure`)
+  instead of a schedule. It is linked to one or more checks that run on the
+  device. When one of them fails on a device, the task runs on that device,
+  wherever the check applies, with no targets of its own.
+  - It runs once per alert, when the alert opens after the check's failure
+    count. An option on the task, off by default, also runs it on warning.
+  - It does not run for check timeouts, during maintenance windows or alert
+    suppressions, or while a previous run may still be going.
+  - It has its own limits: a cooldown (default 15 minutes) and a maximum
+    number of runs per check and device in 24 hours (default 3). These are
+    separate from the AI autonomy pause switch and circuit breaker.
+  - Server alert rules cannot be linked, and a policy cannot include such a
+    task. **Run now** and targets are refused.
+  - The script gets `RMM_CHECK_ID`, `RMM_CHECK_NAME`, `RMM_CHECK_TYPE`,
+    `RMM_CHECK_STATUS`, a one-line `RMM_CHECK_OUTPUT` (at most 1024
+    characters) and `RMM_ALERT_ID`. CMD scripts and agents before 0.14.0 do
+    not get them.
+  - Each run, a run over the limit and a failure to start appear on the
+    alert's timeline, with a link to the job. They are also audited as
+    `task.check_failure_run` by `scheduler`.
+  - Access follows the linked checks. A restricted user sees the task when one
+    of its checks reaches their scope, and changes it only when every check
+    is theirs to change. Linking needs `checks.view`.
+  - `propose_task` (AI Chat and MCP) can propose one; like every proposal, it
+    stays disabled until a person reviews it. `GET /api/tasks?agent_id=` lists
+    such a task with the devices its checks are on.
+  - Migration 051 adds `task_check_triggers`, `task_check_runs` and the
+    `trigger_*` columns on `tasks`.
 
 ### Changed
 

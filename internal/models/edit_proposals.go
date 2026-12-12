@@ -90,6 +90,31 @@ func (v *EditView) Normalize() {
 		}
 		return a.ScopeType+a.ScopeID+a.OS+a.Role < b.ScopeType+b.ScopeID+b.OS+b.Role
 	})
+	normalizeStringField(v.Fields, "trigger_check_ids")
+}
+
+func normalizeStringField(fields map[string]any, key string) {
+	raw, ok := fields[key]
+	if !ok || raw == nil {
+		return
+	}
+	switch xs := raw.(type) {
+	case []string:
+		cp := slices.Clone(xs)
+		sort.Strings(cp)
+		fields[key] = cp
+	case []any:
+		cp := make([]string, 0, len(xs))
+		for _, item := range xs {
+			s, ok := item.(string)
+			if !ok {
+				return
+			}
+			cp = append(cp, s)
+		}
+		sort.Strings(cp)
+		fields[key] = cp
+	}
 }
 
 // Matches reports whether other names this assignment: by id when other has
@@ -118,7 +143,8 @@ type EditChanges struct {
 var EditableFields = map[string][]string{
 	EditScript: {"name", "description", "category", "shell", "body", "params", "variables"},
 	EditCheck:  {"name", "config", "warn_threshold", "err_threshold", "interval_sec", "failure_count", "recovery_count", "hysteresis", "cooldown_sec", "timeout_sec", "timeout_policy", "enabled"},
-	EditTask:   {"name", "script_id", "shell", "script", "schedule_kind", "interval_sec", "run_at_minute", "days_of_week", "run_at_minutes", "timezone", "timeout_sec", "enabled"},
+	EditTask: {"name", "script_id", "shell", "script", "schedule_kind", "interval_sec", "run_at_minute", "days_of_week", "run_at_minutes", "timezone", "timeout_sec", "enabled",
+		"trigger_check_ids", "trigger_on_warning", "trigger_cooldown_sec", "trigger_max_runs"},
 	EditPolicy: {"name", "description", "enabled"},
 	EditPatchPolicy: {"name", "enabled", "auto_approve", "auto_approve_age_days", "exclusions", "window_days",
 		"window_start_min", "window_end_min", "timezone", "reboot"},

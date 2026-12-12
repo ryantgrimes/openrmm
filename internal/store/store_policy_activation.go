@@ -180,6 +180,31 @@ func policyReview(ctx context.Context, q dbQuerier, id string, lock bool) (*mode
 	if review.Checks == nil {
 		review.Checks = []models.Check{}
 	}
+	if len(review.Checks) > 0 {
+		checkIDs := make([]string, len(review.Checks))
+		for i, c := range review.Checks {
+			checkIDs[i] = c.ID
+		}
+		if lock {
+			if _, err := q.Exec(ctx, `SELECT 1 FROM task_check_triggers WHERE check_id::text = ANY($1::text[]) FOR SHARE`, checkIDs); err != nil {
+				return nil, err
+			}
+		}
+		cfLock := ""
+		if lock {
+			cfLock = " FOR UPDATE OF t"
+		}
+		cfRows, err := q.Query(ctx, `SELECT `+taskCols+` FROM tasks t
+			WHERE t.schedule_kind=$2
+			  AND EXISTS (SELECT 1 FROM task_check_triggers tr WHERE tr.task_id=t.id AND tr.check_id::text = ANY($1::text[]))
+			ORDER BY t.created_at, t.id`+cfLock, checkIDs, models.ScheduleCheckFailure)
+		if err != nil {
+			return nil, err
+		}
+		if review.CheckFailureTasks, err = scanTasks(cfRows); err != nil {
+			return nil, err
+		}
+	}
 	if review.Exclusions, err = listExclusions(ctx, q, false, id); err != nil {
 		return nil, err
 	}

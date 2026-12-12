@@ -372,19 +372,32 @@ Scheduled automation. Like checks, it applies through its rows in
 | name | text | |
 | script_id | uuid FK → scripts | nullable; inline `shell`+`script` is the fallback |
 | shell, script | text | inline source when no `script_id` |
-| schedule_kind | text | `interval` / `daily` / `weekly` |
+| schedule_kind | text | `interval` / `daily` / `weekly` / `on_check_failure` |
 | interval_sec | int | for `interval` |
 | run_at_minute | int | for `daily`: minutes since midnight in `timezone` |
 | days_of_week | smallint | for `weekly`: bitmask, bit N = `time.Weekday` N (0 = Sunday), in `timezone` |
 | run_at_minutes | int[] | for `weekly`: times of day, minutes since midnight in `timezone` |
 | timezone | text | IANA zone the times of day are in, daylight saving included; default `UTC` (migration 025) |
 | timeout_sec | int | maximum execution time in seconds for each job this task creates (5–86400, default 600; migration 047) |
+| trigger_on_warning | bool | `on_check_failure`: also run when a check reaches warning (default false; migration 051) |
+| trigger_cooldown_sec | int | `on_check_failure`: least time between two runs for the same check and device (60–86400, default 900) |
+| trigger_max_runs | int | `on_check_failure`: most runs for the same check and device in 24 hours (1–100, default 3) |
 | enabled | bool | default true |
 | proposed_by | text | AI actor that authored it (`''` = a person). **Permanent** provenance: it survives review |
 | approved_by | text | who released it (`''` = nobody yet) |
 | created_at | timestamptz | |
 
 Each dispatched run links back via `jobs.task_id`.
+
+### `task_check_triggers` / `task_check_runs`
+A task that runs on check failure (migration 051) has no `task_attachments`;
+`task_check_triggers` (`task_id`, `check_id`, both cascading) lists the checks it
+runs for. `task_check_runs` records each decision to run it: `task_id`,
+`check_id`, `agent_id`, `alert_id`, `job_id` (set null when the job is purged),
+`outcome` (`started`, `limit`, `failed`), `detail`, and the check's name, type,
+status and one-line output at that time. `UNIQUE (task_id, alert_id)` is what
+makes it run once per alert, and the 24-hour limit and cooldown count its
+`started` rows.
 
 **`tasks` and `checks` both carry `CHECK (proposed_by = '' OR approved_by <> ''
 OR NOT enabled)`.** An AI proposal nobody has reviewed cannot be enabled, and the
@@ -433,7 +446,8 @@ where `status <> 'resolved'`) guarantees **at most one open alert per source**.
 
 ### `alert_events`
 The timeline of an alert (`alert_id`, `event_type`, actor, detail, timestamp) —
-raised, acknowledged, suppressed, resolved, reopened. The alert row holds current
+raised, acknowledged, suppressed, resolved, reopened, and `task_run` when a task
+that runs on check failure started, failed to start or was over its limit for it. The alert row holds current
 state; this holds how it got there.
 
 ### `alert_suppressions`

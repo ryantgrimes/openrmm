@@ -537,6 +537,8 @@ func (s *Scheduler) dispatchTasks(ctx context.Context, agentID string, siteID, c
 // repeats runs once.
 func (s *Scheduler) taskDue(t *models.Task, last, now time.Time) bool {
 	switch t.ScheduleKind {
+	case models.ScheduleCheckFailure:
+		return false // runs when a linked check fails (runCheckFailureTasks)
 	case models.ScheduleDaily:
 		loc := models.ScheduleLocation(t.Timezone)
 		local := now.In(loc)
@@ -692,7 +694,7 @@ func (s *Scheduler) applyCheckState(ctx context.Context, check *models.Check, ag
 				return err
 			}
 		}
-		return nil
+		return s.runCheckFailureTasks(ctx, check, aid, state, &transition.Alert)
 	case models.CheckPassing:
 		if state.ConsecutiveSuccesses < check.RecoveryCount {
 			return nil

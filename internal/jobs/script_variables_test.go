@@ -64,9 +64,15 @@ func (f *variableStore) JobRedactions(_ context.Context, id string) (string, err
 	return f.blobs[id], nil
 }
 
-type variableSender struct{ frames [][]byte }
+type variableSender struct {
+	frames  [][]byte
+	offline bool
+}
 
 func (f *variableSender) Send(_ string, frame []byte) bool {
+	if f.offline {
+		return false
+	}
 	f.frames = append(f.frames, frame)
 	return true
 }

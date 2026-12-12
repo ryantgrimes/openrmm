@@ -162,6 +162,7 @@ Rows waiting for review are badged **AI proposal** in the console. See
 | `interval` | `interval_sec` | every N seconds |
 | `daily` | `run_at_minute` (minutes since midnight in `timezone`) | once per day at that time |
 | `weekly` | `days_of_week` (bitmask, bit N = `time.Weekday` N, 0=Sun) + `run_at_minutes[]` | on each selected weekday, at every listed time |
+| `on_check_failure` | `trigger_check_ids[]` + limits (see [Run on check failure](#run-on-check-failure)) | on the device where one of its checks fails, once per alert |
 
 **Time zone.** `timezone` is the IANA zone (`America/New_York`, `Europe/Lisbon`,
 `UTC`) that `run_at_minute`, `run_at_minutes` and the weekdays are read in,
@@ -199,6 +200,66 @@ agents get it on reconnect), audited as `task.start` with the caller and the
 task's timeout; `GET /api/tasks/{id}/targets` returns the agent
 count so the UI can confirm before firing. Both resolve a policy task's agents
 via `AgentIDsForPolicy` and are narrowed to the caller's access scope.
+
+### Run on check failure
+
+A task with `schedule_kind` `on_check_failure` is a fix that runs where a
+problem is found. It is linked to one or more checks (`trigger_check_ids`, at
+most 50) and has no schedule and **no targets of its own**: when one of those
+checks fails on a device, the task runs on that device, wherever the check
+applies (directly or through a policy). Targets are refused (`400` on create,
+`409` on attach), and so is **Run now** (`409`).
+
+It starts when the check's alert opens, after the check's `failure_count`, and
+once per alert: the decision is stored per task and alert, so the same check
+result processed again does not start it twice, and a check that stays failing
+does not start it again until the alert resolves and a new one opens. It does
+not start:
+
+- while the check is only in **warning**, unless the task has
+  `trigger_on_warning` (off by default);
+- for a check run that **timed out**, even when the timeout counts towards the
+  failure (a later real failure of the same alert does start it);
+- during a **maintenance window** or **alert suppression** (the alert is
+  suppressed);
+- while a previous run of the task may still be going on the device (see *One
+  run at a time per device*);
+- within `trigger_cooldown_sec` (`60`–`86400`, default `900`) of its last run
+  for the same check and device; a later result of the same alert decides;
+- more than `trigger_max_runs` (`1`–`100`, default `3`) times for the same
+  check and device in 24 hours. Over that limit the alert timeline records that
+  the task did not start.
+
+Checks run on the agent, so the device is connected when a failure arrives; if
+it disconnects before the job is sent, the job waits for it like any other job.
+The job is pre-approved, like a scheduled run, and these limits are the task's
+own: the AI autonomy pause switch and circuit breaker do not apply to it.
+
+Server alert rules (`connectivity`, `job_failure`, `patch_failure`,
+`reboot_pending`, `agent_outdated`) cannot be linked; a task linked to the job
+failure rule could start itself. A disabled task, and an AI proposal nobody has
+accepted, never starts.
+
+**What the script gets.** The check, its status and a one-line copy of its last
+output reach the script as environment variables (`RMM_CHECK_ID`,
+`RMM_CHECK_NAME`, `RMM_CHECK_TYPE`, `RMM_CHECK_STATUS`, `RMM_CHECK_OUTPUT`,
+`RMM_ALERT_ID`), on agents 0.14.0 and later and
+never in CMD; see [Script variables](25-script-variables.md).
+
+**Where runs show.** Each start, refusal over the limit or failure to start is
+an event on the alert's timeline (`task_run`, with a link to the job) and an
+audit entry `task.check_failure_run` written by `scheduler`, marked
+`"automatic": true`. Run history is kept in `task_check_runs`.
+
+**Access.** Who may see and change the task follows from its checks, as it
+would from a task's own targets: a restricted user sees it when one of its
+checks reaches a device in their scope, and changes it only when every one of
+them does, directly. Linking a check needs `checks.view`, the right to
+change that check, and an approved check (unreviewed AI check proposals cannot
+be linked). Attaching a check that triggers an `on_check_failure` task also
+requires `tasks.manage` and the right to manage every linked task, and policy
+activation reviews list and seal every `on_check_failure` task linked to the
+policy's checks. A policy cannot include such a task directly.
 
 ## Shared checks and tasks
 

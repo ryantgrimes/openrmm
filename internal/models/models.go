@@ -55,6 +55,12 @@ const MinAgentVersionAutonomy = "0.10.0"
 // script without them.
 const MinAgentVersionScriptVars = "0.11.0"
 
+// MinAgentVersionCheckVars is the first agent whose varEnv accepts the
+// RMM_CHECK_* and RMM_ALERT_ID built-ins (and the raised total variable cap).
+// Older agents reject any RMM_* name outside the original six device built-ins,
+// so the server withholds check built-ins from agents below this version.
+const MinAgentVersionCheckVars = "0.14.0"
+
 // Supported script shells.
 const (
 	ShellBash       = "bash"
@@ -345,6 +351,11 @@ type Job struct {
 	// Variables are the script-variable names snapshotted when the job was
 	// created. The values are not stored on the job.
 	Variables []string `json:"variables,omitempty"`
+	// RequiresCheckVars marks a job started by an on_check_failure task.
+	// At dispatch, if its task_check_runs row is gone (for example, deleted
+	// while the device was offline), dispatch fails closed instead of running
+	// the remediation without its check context.
+	RequiresCheckVars bool `json:"-"`
 }
 
 // EnrollToken authorizes a new agent to register.

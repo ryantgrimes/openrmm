@@ -175,10 +175,10 @@ func (s *Server) reviewPolicy(w http.ResponseWriter, r *http.Request) {
 	// with a section left out cannot seal what was not shown, so it carries no
 	// fingerprint and cannot be used to activate.
 	if !hasPermission(r, models.PermTasksView) {
-		review.Tasks, review.Fingerprint = []models.Task{}, ""
+		review.Tasks, review.CheckFailureTasks, review.Fingerprint = []models.Task{}, []models.Task{}, ""
 	}
 	if !hasPermission(r, models.PermChecksView) {
-		review.Checks, review.Fingerprint = []models.Check{}, ""
+		review.Checks, review.CheckFailureTasks, review.Fingerprint = []models.Check{}, []models.Task{}, ""
 	}
 	// A restricted principal sees the scopes it controls, as the assignment
 	// listing shows them, never the other clients the policy reaches. It cannot
@@ -206,6 +206,23 @@ func (s *Server) reviewPolicy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		visibleCF := review.CheckFailureTasks[:0]
+		for i := range review.CheckFailureTasks {
+			ok, _, err := s.taskAccess(r, &review.CheckFailureTasks[i])
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if !ok {
+				continue
+			}
+			if err := s.redactTask(r, &review.CheckFailureTasks[i]); err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			visibleCF = append(visibleCF, review.CheckFailureTasks[i])
+		}
+		review.CheckFailureTasks = visibleCF
 		for i := range review.Checks {
 			if err := s.redactCheck(r, &review.Checks[i]); err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())

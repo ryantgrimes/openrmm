@@ -93,7 +93,7 @@ var editToolDefs = []Tool{
 	editToolDef("propose_check_edit", "check", "name, config, warn_threshold, err_threshold, interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy (count or ignore), enabled",
 		`"attach":{"type":"array","maxItems":50,"description":"policies or devices to apply it to as well","items":`+attachmentItems+`},
 		"detach":{"type":"array","maxItems":50,"description":"policies or devices to take it off","items":`+attachmentItems+`}`),
-	editToolDef("propose_task_edit", "scheduled task", "name, script_id, shell, script, schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, timezone, timeout_sec, enabled",
+	editToolDef("propose_task_edit", "scheduled task", "name, script_id, shell, script, schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, timezone, timeout_sec, enabled, trigger_check_ids, trigger_on_warning, trigger_cooldown_sec, trigger_max_runs",
 		`"attach":{"type":"array","maxItems":50,"items":`+attachmentItems+`},
 		"detach":{"type":"array","maxItems":50,"items":`+attachmentItems+`}`),
 	editToolDef("propose_policy_edit", "policy", "name, description, and enabled only to switch it off (switching it on goes through its activation review)",
@@ -201,6 +201,21 @@ func (tc ToolContext) editTarget(ctx context.Context, kind, id string, manage bo
 			return nil, fmt.Errorf("%s %s not found", kind, id)
 		}
 	case models.EditCheck, models.EditTask:
+		if kind == models.EditTask {
+			if sk, _ := t.Object["schedule_kind"].(string); sk == models.ScheduleCheckFailure {
+				visible, manageable, err := tc.taskTriggerAccess(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if !visible {
+					return nil, fmt.Errorf("%s %s not found", kind, id)
+				}
+				if manage && !manageable {
+					return nil, errors.New("it applies outside the user's scope or through a policy; only an unrestricted administrator may change it")
+				}
+				return t, nil
+			}
+		}
 		visible, all := false, true
 		for _, k := range t.View.Attachments {
 			agentID, isAgent := strings.CutPrefix(k, "agent:")
@@ -258,6 +273,20 @@ func getEditableObject(ctx context.Context, tc ToolContext, args json.RawMessage
 		return nil, err
 	}
 	view := t.View
+	if tc.ScopeUserID != "" && in.Kind == models.EditTask {
+		if ids, ok := t.View.Fields["trigger_check_ids"].([]string); ok && len(ids) > 0 {
+			kept, err := tc.visibleTriggerCheckIDs(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+			fields := make(map[string]any, len(t.View.Fields))
+			for k, v := range t.View.Fields {
+				fields[k] = v
+			}
+			fields["trigger_check_ids"] = kept
+			view.Fields = fields
+		}
+	}
 	if tc.ScopeUserID != "" && (in.Kind == models.EditPolicy || in.Kind == models.EditPatchPolicy) {
 		// Keep EditTarget canonical for review hashes. Only project the read
 		// result, using the same scope intersection as the REST reviews.
@@ -329,6 +358,51 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 		}
 		if a.PolicyID != nil && tc.ScopeUserID != "" {
 			return nil, errors.New("only an unrestricted administrator may attach to a policy")
+		}
+	}
+	if kind == models.EditCheck && len(in.Attach) > 0 {
+		linkedTasks, err := tc.Store.CheckTriggerTasks(ctx, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(linkedTasks) > 0 {
+			if !tc.hasPermission(models.PermTasksManage) {
+				return nil, fmt.Errorf("missing permission: %s", models.PermTasksManage)
+			}
+			for _, lt := range linkedTasks {
+				_, manageable, err := tc.taskTriggerAccess(ctx, lt.ID)
+				if err != nil {
+					return nil, err
+				}
+				if !manageable {
+					return nil, errors.New("a task linked to this check applies outside the user's scope or through a policy; only an unrestricted administrator may expand it")
+				}
+			}
+		}
+	}
+	if kind == models.EditTask {
+		resultingKind, _ := t.Object["schedule_kind"].(string)
+		if rawKind, ok := in.Fields["schedule_kind"]; ok {
+			var k string
+			if json.Unmarshal(rawKind, &k) == nil {
+				resultingKind = k
+			}
+		}
+		if resultingKind == models.ScheduleCheckFailure {
+			if len(in.Attach) > 0 {
+				return nil, errors.New("a task that runs on check failure has no targets of its own; it runs where its checks fail")
+			}
+			if raw, ok := in.Fields["trigger_check_ids"]; ok {
+				var triggerIDs []string
+				if err := json.Unmarshal(raw, &triggerIDs); err != nil {
+					return nil, fmt.Errorf("trigger_check_ids: %w", err)
+				}
+				if err := tc.requireTriggerChecks(ctx, triggerIDs); err != nil {
+					return nil, err
+				}
+			} else if len(in.Fields) > 0 && !tc.hasPermission(models.PermChecksView) {
+				return nil, fmt.Errorf("missing permission: %s", models.PermChecksView)
+			}
 		}
 	}
 	p, err := tc.Store.CreateEditProposal(ctx, &models.EditProposal{

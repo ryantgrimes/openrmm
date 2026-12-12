@@ -62,6 +62,26 @@ const (
 	ScheduleInterval = "interval"
 	ScheduleDaily    = "daily"
 	ScheduleWeekly   = "weekly"
+	// ScheduleCheckFailure has no schedule and no targets: the task runs on
+	// the device whose linked check failed (TriggerCheckIDs).
+	ScheduleCheckFailure = "on_check_failure"
+)
+
+// Limits of a task that runs on check failure.
+const (
+	DefaultTriggerCooldownSec = 900
+	MinTriggerCooldownSec     = 60
+	MaxTriggerCooldownSec     = 86400
+	DefaultTriggerMaxRuns     = 3
+	MaxTriggerMaxRuns         = 100
+	MaxTriggerChecks          = 50
+)
+
+// Outcomes of a task_check_runs decision.
+const (
+	CheckRunStarted = "started" // the job was created
+	CheckRunLimit   = "limit"   // trigger_max_runs reached in 24 hours
+	CheckRunFailed  = "failed"  // the job could not be created
 )
 
 // Policy scope types.
@@ -100,6 +120,9 @@ const (
 	AlertEventReopened     = "reopened"
 	AlertEventSuppressed   = "suppressed"
 	AlertEventUnsuppressed = "unsuppressed"
+	// AlertEventTaskRun records a task that runs on check failure being
+	// started, or not, for the alert.
+	AlertEventTaskRun = "task_run"
 )
 
 const (
@@ -370,6 +393,7 @@ type CheckState struct {
 	LastResultAt         *time.Time `json:"last_result_at,omitempty"`
 	LastDispatchAt       *time.Time `json:"last_dispatch_at,omitempty"`
 	ReconciledAt         *time.Time `json:"reconciled_at,omitempty"`
+	LastTimedOut         bool       `json:"last_timed_out,omitempty"`
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
@@ -416,6 +440,15 @@ type Task struct {
 	// task creates (5..86400, default 600).
 	TimeoutSec int  `json:"timeout_sec"`
 	Enabled    bool `json:"enabled"`
+	// TriggerCheckIDs are the checks a task whose ScheduleKind is
+	// ScheduleCheckFailure runs for. TriggerOnWarning also starts it on a
+	// warning; TriggerCooldownSec is the least time between two runs for the
+	// same check on the same device, and TriggerMaxRuns caps those runs in 24
+	// hours. Other kinds leave them at their zero value and the defaults.
+	TriggerCheckIDs    []string `json:"trigger_check_ids"`
+	TriggerOnWarning   bool     `json:"trigger_on_warning"`
+	TriggerCooldownSec int      `json:"trigger_cooldown_sec"`
+	TriggerMaxRuns     int      `json:"trigger_max_runs"`
 	// ProposedBy names the AI actor that authored this task, empty when a person
 	// did. It is permanent provenance and survives review. ApprovedBy names the
 	// person who released it. An unreviewed proposal cannot be enabled — the
@@ -423,6 +456,25 @@ type Task struct {
 	ProposedBy string    `json:"proposed_by,omitempty"`
 	ApprovedBy string    `json:"approved_by,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
+}
+
+// TaskCheckRun is the decision, once per task and alert, on running a task
+// when its check failed on a device: started (with the job), limit, or failed.
+// The check's name, type, status and output are as they were then.
+type TaskCheckRun struct {
+	ID          string    `json:"id"`
+	TaskID      string    `json:"task_id"`
+	CheckID     string    `json:"check_id"`
+	AgentID     string    `json:"agent_id"`
+	AlertID     string    `json:"alert_id"`
+	JobID       *string   `json:"job_id,omitempty"`
+	Outcome     string    `json:"outcome"`
+	Detail      string    `json:"detail,omitempty"`
+	CheckName   string    `json:"check_name"`
+	CheckType   string    `json:"check_type"`
+	CheckStatus string    `json:"check_status"`
+	CheckOutput string    `json:"check_output"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // Notification is one queued outbound message. It is a row rather than an
