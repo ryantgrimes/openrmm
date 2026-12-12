@@ -45,6 +45,7 @@ func (s *Server) createPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditConfig(r, "policy.create", p.ID, map[string]any{"name": p.Name})
 	writeJSON(w, http.StatusCreated, p)
 }
 
@@ -86,10 +87,15 @@ func (s *Server) deletePolicy(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePolicy(w, r, id, true) {
 		return
 	}
+	detail := map[string]any{}
+	if p, err := s.store.GetPolicy(r.Context(), id); err == nil {
+		detail["name"] = p.Name
+	}
 	if err := s.store.DeletePolicy(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditConfig(r, "policy.delete", id, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

@@ -248,6 +248,9 @@ func (s *Server) createCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditServerRule(r, out, "create")
+	if !models.IsServerRule(out.Type) {
+		s.auditConfig(r, "check.create", out.ID, checkAuditDetail(out))
+	}
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -303,6 +306,15 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.auditServerRule(r, out, "update")
 	}
+	if !models.IsServerRule(existing.Type) || !models.IsServerRule(out.Type) {
+		changed := changedFieldNames(checkAuditFields(existing, out))
+		if existing.ProposedBy != "" && existing.ApprovedBy == "" && out.ApprovedBy != "" {
+			changed = withoutField(changed, "enabled")
+		}
+		if len(changed) > 0 {
+			s.auditConfig(r, "check.update", out.ID, map[string]any{"name": out.Name, "type": out.Type, "changed": changed, "enabled": out.Enabled})
+		}
+	}
 	if err := s.redactCheck(r, out); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -325,6 +337,9 @@ func (s *Server) deleteCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditServerRule(r, check, "delete")
+	if !models.IsServerRule(check.Type) {
+		s.auditConfig(r, "check.delete", id, map[string]any{"name": check.Name, "type": check.Type})
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -480,6 +495,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 				writeConfigError(rec, err)
 				return errConfigResponse
 			}
+			tx.auditConfig(r, "task.create", out.ID, taskAuditDetail(out))
 			writeJSON(rec, http.StatusCreated, out)
 			return nil
 		})
@@ -490,6 +506,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	s.auditConfig(r, "task.create", out.ID, taskAuditDetail(out))
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -512,6 +529,13 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	existing, ok := s.requireTask(w, r, id, true)
 	if !ok {
+		return
+	}
+	// The audit compares the stored task before and after, unredacted: the
+	// caller's view can leave out trigger checks it may not see.
+	before, err := s.store.GetTask(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
 	body, err := io.ReadAll(r.Body)
@@ -583,21 +607,37 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, saveErr.Error())
 		return
 	}
-	if existing.ProposedBy != "" && existing.ApprovedBy == "" && t.ApprovedBy != "" {
+	approved := existing.ProposedBy != "" && existing.ApprovedBy == "" && t.ApprovedBy != ""
+	if approved {
 		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.approve", id, alertAuditDetail(map[string]any{"name": t.Name, "timeout_sec": t.TimeoutSec}))
+	}
+	var changed []string
+	if after, err := s.store.GetTask(r.Context(), id); err == nil {
+		changed = changedFieldNames(taskAuditFields(before, after))
+	}
+	if approved {
+		changed = withoutField(changed, "enabled")
+	}
+	if clearTargets {
+		changed = append(changed, "targets")
+	}
+	if len(changed) > 0 {
+		s.auditConfig(r, "task.update", id, map[string]any{"name": t.Name, "changed": changed, "enabled": t.Enabled})
 	}
 	s.writeTask(w, r, t.ID, http.StatusOK)
 }
 
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, ok := s.requireTask(w, r, id, true); !ok {
+	task, ok := s.requireTask(w, r, id, true)
+	if !ok {
 		return
 	}
 	if err := s.store.DeleteTask(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditConfig(r, "task.delete", id, map[string]any{"name": task.Name, "schedule_kind": task.ScheduleKind})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

@@ -201,7 +201,8 @@ Actions include `job.propose`, `job.approve`, `job.reject`, `job.result`,
 Append-only in three layers (migration `012_audit_append_only`):
 
 1. **Triggers** refuse `UPDATE` and `DELETE`, except retention's removal of the
-   machine-written entries (`job.automated`, `job.result`).
+   machine-written entries (`job.automated`, `job.result`,
+   `task.check_failure_run`).
 2. **Privileges**: run the server as a role that does not own the table
    (`openrmm_app`, with migrations applied separately by the owner) and a
    compromised server cannot disable the triggers or erase the trail. The server
