@@ -140,6 +140,13 @@ tag.
 
 ### Fixed
 
+- **Checks run at their configured interval.** The interval was measured from
+  the arrival of the previous result instead of its dispatch, and the
+  scheduler looks for due checks every 30 seconds, so every check ran about
+  30 seconds late: a 60-second check every 90 seconds, a 5-minute check every
+  5 minutes 30. The interval now runs from one dispatch to the next; an
+  interval that is not a multiple of 30 seconds runs on the first scheduler
+  pass after it.
 - **Creating and deleting a user account is audited.** `user.create` records
   who created the account, its role, how many access scopes it starts with and
   whether it starts with full fleet access (no scopes). `user.delete` records
