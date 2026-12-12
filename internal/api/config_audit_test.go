@@ -188,6 +188,13 @@ func TestConfigurationChangesAreAuditedIntegration(t *testing.T) {
 	if d := entry("script.delete", scriptID); d["name"] != "Disk report "+suffix {
 		t.Errorf("script.delete detail = %v", d)
 	}
+	// Deleting what does not exist changes nothing and records nothing.
+	missing := uuid.NewString()
+	call(http.MethodDelete, "/api/scripts/"+missing, "", http.StatusNotFound)
+	call(http.MethodDelete, "/api/clients/"+missing, "", http.StatusNotFound)
+	if n := count("script.delete", missing) + count("client.delete", missing); n != 0 {
+		t.Errorf("deleting unknown objects wrote %d audit entries", n)
+	}
 
 	// Removing the site and the client keeps their names in the trail.
 	if err := f.store.DeleteAgent(ctx, agent.ID); err != nil {

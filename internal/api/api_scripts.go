@@ -299,15 +299,18 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	detail := map[string]any{}
-	if sc, err := s.store.GetScript(r.Context(), id); err == nil {
-		detail["name"] = sc.Name
+	// A script that does not exist is a 404, as for every other delete, and
+	// leaves no entry: the trail records what was removed, not what was asked.
+	sc, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
 	}
 	if err := s.store.DeleteScript(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.auditConfig(r, "script.delete", id, detail)
+	s.auditConfig(r, "script.delete", id, map[string]any{"name": sc.Name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
