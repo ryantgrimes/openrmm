@@ -7,7 +7,7 @@ import { transformSync } from 'esbuild';
 // A parameter's list of values is typed one key at a time. Rebuilding the text
 // from the parsed list on every keystroke used to drop a comma or a space as
 // soon as it was typed, so "a, b" or "two words" could only be pasted.
-async function field(initial) {
+async function field(initial, disabled = false) {
   const source = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url), 'utf8');
   const start = source.indexOf('function parseParamValues(');
   const end = source.indexOf('// The values a script accepts', start);
@@ -29,10 +29,11 @@ async function field(initial) {
   let values = initial;
   const render = () => {
     cursor = 0;
-    return sandbox.ParamValuesInput({ values, disabled: false, onChange: (v) => { values = v; } });
+    return sandbox.ParamValuesInput({ values, disabled, onChange: (v) => { values = v; } });
   };
   return {
     shown: () => render().props.value,
+    disabled: () => render().props.disabled,
     values: () => [...values],
     type(text) {
       for (const ch of text) render().props.onChange({ target: { value: render().props.value + ch } });
@@ -64,4 +65,12 @@ test('the saved list is shown as it is, and a change made elsewhere replaces the
   assert.equal(f.shown(), 'on, off,');
   f.setValues(['x']); // the script was reloaded while the field had focus
   assert.equal(f.shown(), 'x');
+});
+
+// A script the person may not edit (no scripts.manage, or variables they may
+// not bind) shows its list in a field they cannot type into.
+test('a read-only editor shows the list in a disabled field', async () => {
+  const f = await field(['on', 'off'], true);
+  assert.equal(f.shown(), 'on, off');
+  assert.equal(f.disabled(), true);
 });

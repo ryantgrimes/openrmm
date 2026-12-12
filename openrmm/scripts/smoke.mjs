@@ -683,6 +683,42 @@ async function scriptVariablesBrowserFlow() {
   document.documentElement.dataset.scriptVariablesE2e = 'passed'; return true;
 }
 
+// A parameter's list of values typed into a new script one key at a time, as a
+// person types it: React re-renders the field after every key, which is where
+// a comma or a space used to vanish. Leaving the field tidies the list; the
+// parsed list is what the script is created with (checked against the request).
+async function scriptParamValuesBrowserFlow() {
+  const wait = async (fn) => {
+    for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
+    throw new Error('Script parameter values E2E timed out: ' + fn.toString());
+  };
+  const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+  const set = (element, value) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  (await wait(() => button('Scripts'))).click();
+  (await wait(() => button('New script'))).click();
+  const name = await wait(() => document.querySelector('input[placeholder="Disk cleanup"]'));
+  const drawer = name.closest('.fixed.inset-0');
+  set(name, 'Maintenance mode');
+  set(drawer.querySelector('textarea'), 'echo "$OPENRMM_PARAM_MODE"');
+  button('Add parameter', drawer).click();
+  set(await wait(() => drawer.querySelector('input[placeholder="name"]')), 'mode');
+  const values = drawer.querySelector('input[placeholder="value1, value2"]');
+  const typed = ' remote ,maintenance,, two words ,';
+  for (const key of typed) {
+    set(values, values.value + key);
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  if (values.value !== typed) throw new Error('The typed list was rewritten while typing: ' + JSON.stringify(values.value));
+  values.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  await wait(() => values.value === 'remote, maintenance, two words');
+  button('Create script', drawer).click();
+  await wait(() => !document.contains(drawer));
+  document.documentElement.dataset.scriptParamValuesE2e = 'passed'; return true;
+}
+
 // The device page's Run script tab, filled from a saved script with script
 // variables (the previous flow bound customerKey to it): unedited, the job runs
 // the saved script by id, so the variables go with it; an edit turns it into a
@@ -1528,6 +1564,10 @@ try {
     assert.ok(apiRequests.some((r) => r.method === 'POST' && r.pathname === '/api/scripts/script-proposal/approve'), 'proposed script approved');
     const variableJob = apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/devices/dev-1/run-script');
     assert.deepEqual(variableJob?.payload, { script_id: 'script-e2e', params: {} });
+    const paramValuesFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: scriptParamValuesBrowserFlow });
+    assertBrowser(paramValuesFlow, /data-script-param-values-e2e="passed"/);
+    const createdScript = apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/scripts')?.payload;
+    assert.deepEqual(createdScript?.params, [{ name: 'mode', description: '', kind: 'enum', values: ['remote', 'maintenance', 'two words'] }]);
     const libraryRunFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: deviceLibraryRunBrowserFlow });
     assertBrowser(libraryRunFlow, /data-device-library-run-e2e="passed"/);
     const libraryRuns = apiRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/devices/dev-1/run-script');
