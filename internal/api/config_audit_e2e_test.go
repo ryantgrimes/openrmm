@@ -108,8 +108,15 @@ func TestConfigurationAuditE2E(t *testing.T) {
 		}
 	}
 
-	// A restricted technician's change is recorded under that technician.
-	tech, err := f.store.CreateUserWithScopes(ctx, "tech-"+suffix, "hash", models.RoleTech,
+	// A restricted technician's change is recorded under that technician. The
+	// built-in technician role cannot edit checks, so this one has a role that
+	// can.
+	checksEditor := "checks-editor-" + suffix
+	if _, err := f.store.CreateRole(ctx, &models.Role{Key: checksEditor, Name: "Checks editor " + suffix,
+		Permissions: []string{models.PermDevicesView, models.PermChecksView, models.PermChecksManage}}); err != nil {
+		t.Fatal(err)
+	}
+	tech, err := f.store.CreateUserWithScopes(ctx, "tech-"+suffix, "hash", checksEditor,
 		[]models.UserScope{{ScopeType: models.ScopeClient, ScopeID: clientID}})
 	if err != nil {
 		t.Fatal(err)
