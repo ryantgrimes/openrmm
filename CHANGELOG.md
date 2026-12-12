@@ -8,6 +8,23 @@ tag.
 
 ### Added
 
+- **Devices report whether the operating system needs a restart.** Updated
+  agents add a reboot observation to their 20-second heartbeat: `required`,
+  `not_required` or `unknown`, with a reason. Debian and Ubuntu read
+  `/var/run/reboot-required`; Windows reads the Component Based Servicing and
+  Windows Update restart markers; other systems, macOS included, report
+  `unknown`. Devices has a sortable restart-status column with filters,
+  Patches > Compliance shows the same status, and the device detail shows the
+  reason, first detection, last check, the last reboot request and an observed
+  boot change (Linux and macOS report a boot identity; Windows does not). An
+  observation older than two minutes, or from an offline device, is never shown
+  as healthy, and a retained requirement shows as last known. Sending a reboot
+  records a request and does not clear the requirement; repeated manual
+  requests are refused for 15 minutes (HTTP 409). Automatic policy reboots need
+  a fresh positive observation or a patch installation that requires one, and
+  run once per pending episode. Migration 048 adds the reboot state. Thanks to
+  Kevin-Nexio for the contribution in
+  [#328](https://github.com/openrmm-project/openrmm/pull/328).
 - **Configurable execution timeout for scheduled tasks and jobs.** Scheduled
   tasks, ad-hoc script runs, library script runs, and bulk deployments now
   accept an optional `timeout_sec` (`5`–`86400` seconds, default `600`s / 10m),
@@ -29,6 +46,84 @@ tag.
     rounded to whole minutes, including where a job or task is approved.
   - **Run now** on a task is audited as `task.start`, with who ran it and the
     timeout. `task.approve` and `job.autonomous` record the timeout too.
+- **Patch scans report their freshness, and APT can refresh its catalog in
+  isolation.** Each scan request is tracked per device (pending, succeeded,
+  failed, timed out or offline) separately from the last good inventory, so a
+  failed or cached scan no longer erases known findings or approvals; a failed
+  attempt keeps the scan source of the findings it retains. The compliance
+  table and device patches show the last attempt, last success, scan source
+  (cached, refreshed, native or legacy) and whether the result is verified.
+  Freshness is informational: a clean device stays `compliant`.
+  **Refresh package metadata** runs `apt-get update` into a private catalog
+  with APT hooks cleared, without touching the host's catalog. **Scan all**
+  uses the new `POST /api/patches/scan`, which reports how many scans were
+  dispatched, busy, offline or failed. Failed scans retry with backoff, from
+  15 minutes up to six hours. Agents older than this release keep reporting as
+  before, as legacy scans. `patch.scan` audit entries record
+  `refresh_metadata`. Migration 049 adds `agent_patch_scan_state`. Thanks to
+  Kevin-Nexio for the contribution in
+  [#327](https://github.com/openrmm-project/openrmm/pull/327).
+- **Patches > Compliance downloads a patch status report and keeps scan
+  details folded.** **Download report** saves a CSV with each device's patch
+  counts, reboot status and scan freshness, built by the server from the
+  caller's own access (`GET /api/reports/compliance/csv`, `reports.view` or
+  `patches.view`, 10 downloads a minute per account). The last-scan column
+  shows one line per device; a row, or **Expand details** for all rows, opens
+  the full scan provenance. The assistant's `list_patches` now returns the
+  device's reboot status, marked as last known when the device is not reporting.
+- **Patches > Catalog and Compliance are paged.** Thousands of updates or
+  devices are drawn a page at a time (50, 100, 250 or 500 rows, remembered per
+  browser and per table), as Reports is. Each Catalog list (All, Pending,
+  Approved, Declined) and each search starts at its first page. In the
+  Compliance tree a page still holds that many devices, under repeated Client,
+  Site and Department rows; **Scan all** and **Download report** still cover
+  every device, not only the page.
+- **Patches opens devices and filters the Catalog by system.** A hostname in
+  Patches > Compliance opens the device's full panel, as in Devices and Clients
+  & Sites (with `devices.view`). Patches > Catalog has an operating-system
+  filter (Windows, macOS, Linux) that combines with the lists and the search;
+  the list counts follow the chosen system.
+- **Client/Site alert email recipient routing.** Configure alert email
+  recipients per Client or Site with explicit inheritance or replacement,
+  scoped existing-account selection and conflict-safe audited saves. Account
+  email addresses are shown only to editors who also hold `users.manage`. A
+  restricted editor's save keeps the selected accounts outside its access scope,
+  which the editor sees counted apart from selections that can no longer receive
+  alerts. New incidents capture their route for consistent recovery
+  notifications; current recipient rights are still enforced before delivery.
+  Migration 050 preserves automatic behavior for existing incidents. Upgrade all
+  server/worker instances together before configuring routes. Thanks to
+  Kevin-Nexio for the contribution in
+  [#324](https://github.com/openrmm-project/openrmm/pull/324).
+- **Tasks that run on check failure (#350).** A scheduled task can now use
+  the trigger **On check failure** (`schedule_kind` `on_check_failure`)
+  instead of a schedule. It is linked to one or more checks that run on the
+  device. When one of them fails on a device, the task runs on that device,
+  wherever the check applies, with no targets of its own.
+  - It runs once per alert, when the alert opens after the check's failure
+    count. An option on the task, off by default, also runs it on warning.
+  - It does not run for check timeouts, during maintenance windows or alert
+    suppressions, or while a previous run may still be going.
+  - It has its own limits: a cooldown (default 15 minutes) and a maximum
+    number of runs per check and device in 24 hours (default 3). These are
+    separate from the AI autonomy pause switch and circuit breaker.
+  - Server alert rules cannot be linked, and a policy cannot include such a
+    task. **Run now** and targets are refused.
+  - The script gets `RMM_CHECK_ID`, `RMM_CHECK_NAME`, `RMM_CHECK_TYPE`,
+    `RMM_CHECK_STATUS`, a one-line `RMM_CHECK_OUTPUT` (at most 1024
+    characters) and `RMM_ALERT_ID`. CMD scripts and agents before 0.14.0 do
+    not get them.
+  - Each run, a run over the limit and a failure to start appear on the
+    alert's timeline, with a link to the job. They are also audited as
+    `task.check_failure_run` by `scheduler`.
+  - Access follows the linked checks. A restricted user sees the task when one
+    of its checks reaches their scope, and changes it only when every check
+    is theirs to change. Linking needs `checks.view`.
+  - `propose_task` (AI Chat and MCP) can propose one; like every proposal, it
+    stays disabled until a person reviews it. `GET /api/tasks?agent_id=` lists
+    such a task with the devices its checks are on.
+  - Migration 051 adds `task_check_triggers`, `task_check_runs` and the
+    `trigger_*` columns on `tasks`.
 
 ### Changed
 
@@ -49,6 +144,30 @@ tag.
   text from the parsed list on every keystroke, so a comma or a space vanished
   as soon as it was typed and a second value could only be pasted. It now keeps
   what was typed and tidies the list when the field loses focus.
+- **Checks run at their configured interval.** The interval was measured from
+  the arrival of the previous result instead of its dispatch, and the
+  scheduler looks for due checks every 30 seconds, so every check ran about
+  30 seconds late: a 60-second check every 90 seconds, a 5-minute check every
+  5 minutes 30. The interval now runs from one dispatch to the next; an
+  interval that is not a multiple of 30 seconds runs on the first scheduler
+  pass after it.
+- **Every configuration change is audited.** Creating, editing and deleting
+  checks, scheduled tasks, library scripts, clients and sites, creating and
+  deleting policies, creating departments and changing a device's description
+  or note left no audit entry. Each now records who did it and what it
+  touched: `check.create`, `task.update`, `script.delete`, `client.update`,
+  `policy.create`, `group.create`, `device.update` and so on. An edit lists the
+  fields that changed, never their content. Proposals from AI Chat and MCP
+  (checks, tasks, library scripts, policies, patch policies, script variables,
+  edit proposals and device moves or deletions) are recorded when they are
+  made, as `job.propose` already was for jobs.
+- **Creating and deleting a user account is audited.** `user.create` records
+  who created the account, its role, how many access scopes it starts with and
+  whether it starts with full fleet access (no scopes). `user.delete` records
+  who removed an account and its username. Role, scope, status, address and
+  two-factor changes were already recorded. The audit log now names account
+  entries by the account name they recorded, so entries about a deleted
+  account no longer show only its ID.
 - **MCP consumers behind one gateway no longer drain a shared rate limit.** The
   MCP endpoint allowed a hard-coded 60 requests a minute per client address,
   applied before authentication. Every consumer behind an aggregating gateway

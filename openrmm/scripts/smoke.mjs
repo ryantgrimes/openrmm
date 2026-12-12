@@ -10,6 +10,16 @@ import WebSocket from 'ws';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.woff2': 'font/woff2' };
 const permissions = ['ai_chat.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'checks.manage', 'tasks.view', 'tasks.manage', 'policies.view', 'policies.manage', 'scripts.view', 'scripts.manage', 'scripts.variables', 'patches.view', 'patches.manage', 'patches.policies.manage', 'devices.view', 'devices.manage', 'devices.delete', 'devices.remote', 'devices.files', 'devices.terminal', 'clients.view', 'clients.manage', 'reports.view', 'audit.view', 'settings.manage', 'enrollment.manage', 'api_tokens.manage', 'users.manage', 'roles.manage'];
+let routingBrowserMode = false;
+const routingUsers = [{ id: 'routing-alice', username: 'Alice', email: 'alice@example.test' }, { id: 'routing-bob', username: 'Bob', email: 'bob@example.test' }];
+const routingSettings = { client: { mode: 'inherit', user_ids: [], version: 0 }, site: { mode: 'inherit', user_ids: [], version: 0 } };
+let routingConflict = true;
+function routingResponse(scope) {
+  const local = routingSettings[scope];
+  const origin = local.mode === 'selected' ? scope : scope === 'site' && routingSettings.client.mode === 'selected' ? 'client' : null;
+  const route = origin ? routingSettings[origin] : { mode: 'automatic', user_ids: [], version: 0 };
+  return { local: { ...local, recipients: routingUsers.filter((u) => local.user_ids.includes(u.id)), unavailable_count: 0 }, effective: { mode: route.mode, version: route.version, scope_type: origin || '', scope_id: origin === 'client' ? 'routing-client' : origin ? 'routing-site' : '', source_name: origin === 'client' ? 'Routing client' : origin ? 'Routing office' : '', recipients: routingUsers.filter((u) => route.user_ids.includes(u.id)), unavailable_count: 0 } };
+}
 const user = { id: 'user-1', username: 'smoke-admin', role: 'admin', permissions, created_at: '2026-01-01T00:00:00Z' };
 const apiRequests = [];
 // A pre-existing direct check to edit and then share through a policy.
@@ -55,9 +65,10 @@ const aiTask = { id: 'task-ai', agent_id: 'dev-1', name: 'AI cleanup task', shel
 
 // The fleet: who is logged in where (Devices ▸ Logged-in user), with a device
 // no one is logged in to and one offline with its last report.
+const rebootTime = new Date().toISOString();
 const fleet = [
-  { id: 'dev-1', site_id: 'site-main', group_id: 'dept-ops', hostname: 'SMOKE-PC', description: 'Smoke device', os: 'Linux', arch: 'amd64', version: '1.0.0', status: 'online', tags: [], last_seen: '2026-01-01T00:00:00Z', logged_in_user: 'ACME\\zoe', logged_in_user_since: '2026-01-01T00:00:00Z', last_boot_at: '2026-01-01T00:00:00Z' },
-  { id: 'dev-2', site_id: 'site-main', group_id: 'dept-ops', hostname: 'ALPHA-WS', description: '', os: 'windows', arch: 'amd64', version: '0.11.0', status: 'online', tags: [], last_seen: '2026-01-01T00:00:00Z', logged_in_user: 'AzureAD\\Ana', last_boot_at: '2025-12-01T00:00:00Z' },
+  { reboot_pending: true, reboot_status: 'required', reboot_reason: 'Kernel update requires restart', reboot_checked_at: rebootTime, reboot_pending_since: rebootTime, reboot_requested_at: rebootTime, reboot_observed_at: rebootTime, id: 'dev-1', site_id: 'site-main', group_id: 'dept-ops', hostname: 'SMOKE-PC', description: 'Smoke device', os: 'Linux', arch: 'amd64', version: '1.0.0', status: 'online', tags: [], last_seen: '2026-01-01T00:00:00Z', logged_in_user: 'ACME\\zoe', logged_in_user_since: '2026-01-01T00:00:00Z', last_boot_at: '2026-01-01T00:00:00Z' },
+  { reboot_status: 'not_required', reboot_checked_at: rebootTime, id: 'dev-2', site_id: 'site-main', group_id: 'dept-ops', hostname: 'ALPHA-WS', description: '', os: 'windows', arch: 'amd64', version: '0.11.0', status: 'online', tags: [], last_seen: '2026-01-01T00:00:00Z', logged_in_user: 'AzureAD\\Ana', last_boot_at: '2025-12-01T00:00:00Z' },
   { id: 'dev-3', site_id: 'site-remote', hostname: 'BETA-SRV', description: '', os: 'windows', arch: 'amd64', version: '0.11.0', status: 'offline', tags: [], last_seen: '2025-12-31T00:00:00Z', logged_in_user: '' },
 ];
 
@@ -86,7 +97,8 @@ const hardwareRows = [
 // Policy targeting (RFC #258): the device's role, and the assistant policy's
 // assignments and exceptions as the console changes them.
 const smokeRole = { os_role: '', role_override: '' };
-const smokeDevice = () => ({ ...fleet[0], os: 'linux', ...smokeRole, role: smokeRole.role_override || smokeRole.os_role });
+const freshReboot = (d) => d.reboot_checked_at ? { ...d, reboot_checked_at: new Date().toISOString() } : d;
+const smokeDevice = () => ({ ...freshReboot(fleet[0]), os: 'linux', ...smokeRole, role: smokeRole.role_override || smokeRole.os_role });
 const policyAssignments = [{ id: 'asg-1', policy_id: 'pol-ai', scope_type: 'agent', scope_id: 'dev-1', os: '', role: '' }];
 const policyExclusions = [];
 // The assistant's patch policy, as its searchable pickers change it.
@@ -113,6 +125,13 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+// Patch scan freshness fixture: known security plus an old API's clean row.
+const patchScanTime = new Date().toISOString();
+let patchScanState = { status: 'failed', scan_mode: 'cached', error_code: 'refresh_failed', last_attempt: patchScanTime, last_success: patchScanTime, last_metadata_refresh: patchScanTime, freshness: 'unverified' };
+let patchScanCalls = 0;
+let patchScanScenario = false;
+const patchFindings = [{ patch_id: 'patch-openssl', identifier: 'openssl', title: 'OpenSSL security update', classification: 'security', status: 'missing' }];
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -129,7 +148,36 @@ const server = createServer(async (req, res) => {
       apiRequests.push({ method: req.method, pathname, token, payload });
       if (!token) return json(res, 401, { error: 'missing bearer token' });
       if (token === 'expire-token') return json(res, 401, { error: 'expired token' });
+      const routingMatch = /^\/api\/(clients|sites)\/routing-(client|site)\/notification-routing(\/recipients)?$/.exec(pathname);
+      if (routingMatch && routingBrowserMode) {
+        const scope = routingMatch[1] === 'clients' ? 'client' : 'site';
+        if (routingMatch[3]) return json(res, 200, { recipients: routingUsers, has_more: false });
+        if (req.method === 'PUT') {
+          if (scope === 'site' && routingConflict) { routingConflict = false; routingSettings.site.version++; return json(res, 409, { error: 'concurrent fixture edit' }); }
+          if (payload.expected_version !== routingSettings[scope].version) return json(res, 409, { error: 'version conflict' });
+          routingSettings[scope] = { mode: payload.mode, user_ids: payload.user_ids, version: payload.expected_version + 1 };
+        }
+        return json(res, 200, routingResponse(scope));
+      }
+      if (routingBrowserMode && pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'routing-client', name: 'Routing client' }] });
+      if (routingBrowserMode && pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'routing-site', client_id: 'routing-client', name: 'Routing office' }] });
       if (pathname === '/api/me') return json(res, 200, user);
+      if (patchScanScenario) {
+        if (pathname === '/api/reports/compliance') return json(res, 200, { rows: [
+          { agent_id: 'dev-1', hostname: 'SMOKE-PC', os: 'linux', status: 'critical', missing_total: 1, missing_security: 1, failed: 0, scan_state: patchScanState },
+          { agent_id: 'dev-2', hostname: 'LEGACY-CLEAN', os: 'windows', status: 'compliant', missing_total: 0, missing_security: 0, failed: 0 },
+        ] });
+        if (pathname === '/api/devices/dev-1/patches' && req.method === 'GET') return json(res, 200, { patches: patchFindings, scan_state: patchScanState });
+        if (pathname === '/api/devices/dev-1/patches/scan' && req.method === 'POST') {
+          patchScanCalls++;
+          if (patchScanCalls === 1) return json(res, 409, { error: 'patch scan already pending', dispatched: 0, busy: 1, offline: 0 });
+          patchScanState = { ...patchScanState, status: 'pending', request_id: 'scan-e2e', refresh_metadata: !!payload?.refresh_metadata, error_code: '', deadline: new Date(Date.now() + 60000).toISOString() };
+          setTimeout(() => { patchScanState = { ...patchScanState, status: 'failed', error_code: 'refresh_failed', deadline: null }; }, 500);
+          return json(res, 202, { status: 'scanning', request_id: 'scan-e2e', dispatched: 1, busy: 0, offline: 0 });
+        }
+        if (pathname === '/api/patches/scan' && req.method === 'POST') return json(res, 202, { dispatched: 0, busy: 1, offline: 1, failed: 0 });
+      }
+
       if (pathname === '/api/script-variables') {
         if (req.method === 'POST') {
           const item = { id: 'variable-e2e', ...payload, values: [] }; scriptVariables.push(item);
@@ -270,12 +318,13 @@ const server = createServer(async (req, res) => {
         }
         return json(res, 200, remoteConfig);
       }
-      if (pathname === '/api/devices') return json(res, 200, { devices: fleet });
+      if (pathname === '/api/devices') return json(res, 200, { devices: fleet.map(freshReboot) });
       if (pathname === '/api/reports/compliance') return json(res, 200, { rows: complianceRows });
       if (pathname === '/api/devices/dev-3/patches/scan' && req.method === 'POST') {
         return json(res, 503, { error: 'device is offline', code: 'device_offline' });
       }
       if (/^\/api\/devices\/dev-[123]\/patches\/scan$/.test(pathname) && req.method === 'POST') return json(res, 200, { ok: true });
+      if (pathname === '/api/patches/scan' && req.method === 'POST') return json(res, 202, { dispatched: (payload?.agent_ids || []).length, busy: 0, offline: 0, failed: 0 });
       if (pathname === '/api/reports/hardware') return json(res, 200, { rows: hardwareRows });
       if (pathname === '/api/jobs/bulk' && req.method === 'POST') {
         return json(res, 201, { batches: [{ client_id: 'client-a', batch_id: 'batch-a', count: 1 }, { client_id: 'client-b', batch_id: 'batch-b', count: 1 }], companies: 2, count: 2 });
@@ -841,6 +890,40 @@ async function patchComplianceBrowserFlow() {
   return true;
 }
 
+async function patchScanFreshnessBrowserFlow() {
+  const wait = async (fn) => { for (let i = 0; i < 180; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Patch scan E2E timed out: ' + fn.toString()); };
+  const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+  const row = (name) => [...document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes(name));
+  (await wait(() => button('Patches'))).click();
+  await wait(() => row('SMOKE-PC') && row('LEGACY-CLEAN'));
+  if (!row('SMOKE-PC').textContent.includes('Critical')) throw new Error('Known security finding hidden');
+  if (!row('LEGACY-CLEAN').textContent.includes('Compliant')) throw new Error('Freshness replaced the server compliance status');
+  if (!row('LEGACY-CLEAN').querySelector('[data-patch-freshness="unverified"]')) throw new Error('Legacy freshness missing');
+  const refresh = [...document.querySelectorAll('label')].find((el) => el.textContent.includes('Refresh package metadata'))?.querySelector('input');
+  if (!refresh) throw new Error('Fresh scan option missing'); refresh.click();
+  (await wait(() => button('Scan', row('SMOKE-PC')))).click();
+  await wait(() => document.body.textContent.includes('patch scan already pending'));
+  if (document.body.textContent.includes('Scan requested')) throw new Error('Conflict announced success');
+  (await wait(() => button('Scan', row('SMOKE-PC')))).click();
+  await wait(() => row('SMOKE-PC')?.querySelector('[data-patch-freshness="pending"]'));
+  if (!button('Scan', row('SMOKE-PC')).disabled) throw new Error('Pending scan can be dispatched twice');
+  // The per-device view reads the same failure and preserves the known finding.
+  await new Promise((r) => setTimeout(r, 650));
+  (await wait(() => button('Devices'))).click();
+  (await wait(() => row('SMOKE-PC')?.textContent.includes('zoe') && row('SMOKE-PC'))).click();
+  (await wait(() => { const tabs = [...document.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Patches'); return tabs.length > 1 && tabs.at(-1); })).click();
+  await wait(() => document.querySelector('[data-patch-freshness="failed"]'));
+  if (!document.body.textContent.includes('OpenSSL security update')) throw new Error('Failure erased known findings');
+  if (!document.body.textContent.includes('Catalog refresh failed. No cached fallback was used.')) throw new Error('Failure category missing');
+  if (!document.body.textContent.includes('Last verified catalog refresh')) throw new Error('Historical refresh date missing');
+  // Navigate back to fleet and verify a zero-dispatch response is not success.
+  (await wait(() => button('Patches'))).click();
+  (await wait(() => button('Scan all'))).click();
+  await wait(() => document.body.textContent.includes('Dispatched: 0. Busy: 1. Offline: 1. Failed: 0.'));
+  if (document.body.textContent.includes('Scan requested for online devices')) throw new Error('Fleet announced unconditional success');
+  document.documentElement.dataset.patchScanE2e = 'passed'; return true;
+}
+
 // Same inline tree in Devices and Compliance, with real clicks and a filtered
 // scan-all request that still includes devices hidden by a collapsed client.
 async function fleetTreeBrowserFlow() {
@@ -893,9 +976,36 @@ async function fleetTreeBrowserFlow() {
   group('client:client-north').click(); await wait(() => ids() === '');
   assert(group('client:client-north').textContent.includes('2 agents'), 'Count is based on filtered devices');
   button('Scan all').click();
-  await wait(() => document.body.textContent.includes('Scan requested for online devices'));
+  await wait(() => document.body.textContent.includes('Dispatched: 2. Busy: 0. Offline: 0. Failed: 0.'));
   document.documentElement.dataset.fleetTreeE2e = 'passed';
   return true;
+}
+
+async function notificationRoutingBrowserFlow() {
+  const wait = async (fn) => { for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Routing E2E timed out: ' + fn.toString()); };
+  const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+  const panel = () => document.querySelector('[data-notification-routing]');
+  const effective = () => panel()?.querySelector('[data-routing-effective]')?.textContent || '';
+  const choose = (value) => { const select = panel().querySelector('select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, value); select.dispatchEvent(new Event('change', { bubbles: true })); };
+  const pick = (name) => [...panel().querySelectorAll('label')].find((el) => el.textContent.includes(name)).querySelector('input').click();
+  const open = async (scope) => { (await wait(() => document.querySelector('[data-routing-actions="' + scope + '"]'))).click(); (await wait(() => button('Alert email recipients'))).click(); await wait(panel); };
+  (await wait(() => button('Clients & Sites'))).click();
+  await open('client:routing-client');
+  choose('selected'); await wait(() => panel().querySelector('input[type="checkbox"]')); pick('Alice');
+  button('Save', panel()).click(); await wait(() => effective().includes('Selection from Routing client'));
+  button('Close').click(); await wait(() => !panel());
+  (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith('Routing office')))).click();
+  await open('site:routing-site');
+  if (panel().querySelector('select').value !== 'inherit' || !effective().includes('alice@example.test')) throw new Error('Site did not inherit Client selection');
+  choose('selected'); await wait(() => panel().querySelector('input[type="checkbox"]')); pick('Bob');
+  button('Save', panel()).click(); await wait(() => panel().querySelector('[role="alert"]')?.textContent.includes('Someone changed'));
+  if (![...panel().querySelectorAll('label')].find((el) => el.textContent.includes('Bob')).querySelector('input').checked) throw new Error('Conflict lost selected recipient');
+  button('Reload saved configuration', panel()).click(); await wait(() => panel()?.querySelector('select')?.value === 'inherit');
+  choose('selected'); await wait(() => panel().querySelector('input[type="checkbox"]')); pick('Bob');
+  button('Save', panel()).click(); await wait(() => effective().includes('Selection from Routing office') && effective().includes('bob@example.test'));
+  if (effective().includes('alice@example.test')) throw new Error('Site selection added to rather than replaced Client');
+  choose('inherit'); button('Save', panel()).click(); await wait(() => effective().includes('Selection from Routing client') && effective().includes('alice@example.test'));
+  document.documentElement.dataset.notificationRoutingE2e = 'passed'; return true;
 }
 
 async function patchPolicyPickersBrowserFlow() {
@@ -1149,6 +1259,31 @@ async function devicesUserBrowserFlow() {
   toggle.click();
   await wait(() => [...document.querySelectorAll('th')].some((th) => th.textContent.trim().startsWith('Logged-in user')));
   document.documentElement.dataset.devicesUserE2e = 'passed';
+  return true;
+}
+
+async function rebootBrowserFlow() {
+  const wait = async (fn) => { for (let i = 0; i < 150; i++) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Reboot E2E timed out: ' + fn.toString()); };
+  const button = (text) => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
+  const rows = () => [...document.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('td') && !tr.querySelector('[colspan]'));
+  (await wait(() => button('Devices'))).click();
+  await wait(() => rows().length === 3);
+  const filter = await wait(() => document.querySelector('select[aria-label="Restart status"]'));
+  const choose = (value) => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(filter, value); filter.dispatchEvent(new Event('change', { bubbles: true })); };
+  choose('required');
+  await wait(() => rows().length === 1 && rows()[0].textContent.includes('SMOKE-PC'));
+  if (!rows()[0].textContent.includes('Restart required')) throw new Error('Missing reboot badge');
+  choose('not_required');
+  await wait(() => rows().length === 1 && rows()[0].textContent.includes('ALPHA-WS'));
+  choose('unknown');
+  await wait(() => rows().length === 1 && rows()[0].textContent.includes('BETA-SRV'));
+  if (!rows()[0].textContent.includes('Unknown')) throw new Error('Legacy device must show unknown');
+  choose('required');
+  await wait(() => rows().length === 1 && rows()[0].textContent.includes('SMOKE-PC'));
+  rows()[0].click();
+  await wait(() => document.body.textContent.includes('Kernel update requires restart'));
+  for (const text of ['Checked', 'First detected', 'Last request', 'not a confirmation', 'Boot change observed']) if (!document.body.textContent.includes(text)) throw new Error('Missing reboot detail: ' + text);
+  document.documentElement.dataset.rebootE2e = 'passed';
   return true;
 }
 
@@ -1411,7 +1546,14 @@ try {
     const treeScanStart = apiRequests.filter((r) => r.method === 'POST' && /\/patches\/scan$/.test(r.pathname)).length;
     const treeFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: fleetTreeBrowserFlow });
     assertBrowser(treeFlow, /data-fleet-tree-e2e="passed"/);
-    assert.deepEqual(apiRequests.filter((r) => r.method === 'POST' && /\/patches\/scan$/.test(r.pathname)).slice(treeScanStart).map((r) => r.pathname), ['/api/devices/dev-1/patches/scan', '/api/devices/dev-2/patches/scan'], 'Scan all includes the collapsed matching client, excluding the other client');
+    assert.deepEqual(apiRequests.filter((r) => r.method === 'POST' && /\/patches\/scan$/.test(r.pathname)).slice(treeScanStart).map((r) => [r.pathname, r.payload?.agent_ids]), [['/api/patches/scan', ['dev-1', 'dev-2']]], 'Scan all includes the collapsed matching client, excluding the other client');
+    routingBrowserMode = true;
+    const routingFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: notificationRoutingBrowserFlow });
+    assertBrowser(routingFlow, /data-notification-routing-e2e="passed"/);
+    routingBrowserMode = false;
+    assert.deepEqual(routingSettings.client.user_ids, ['routing-alice']);
+    assert.deepEqual(routingSettings.site, { mode: 'inherit', user_ids: [], version: 3 });
+    assert.equal(apiRequests.filter((r) => r.method === 'PUT' && /notification-routing$/.test(r.pathname)).length, 4);
     const targetingFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: policyTargetingBrowserFlow });
     assertBrowser(targetingFlow, /data-policy-targeting-e2e="passed"/);
     assert.deepEqual(apiRequests.filter((r) => r.method === 'PUT' && r.pathname === '/api/devices/dev-1/role').map((r) => r.payload), [{ role: 'server' }, { role: '' }]);
@@ -1419,6 +1561,16 @@ try {
     assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/policies/pol-ai/exclusions')?.payload, { agent_id: 'dev-1' });
     assert.ok(apiRequests.some((r) => r.method === 'DELETE' && r.pathname === '/api/policies/pol-ai/exclusions/dev-1'), 'the device was put back');
     assert.equal(policyExclusions.length, 0);
+    patchScanScenario = true;
+    const patchScanStart = apiRequests.length;
+    const patchScanFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchScanFreshnessBrowserFlow });
+    patchScanScenario = false;
+    assertBrowser(patchScanFlow, /data-patch-scan-e2e="passed"/);
+    const patchScanRequests = apiRequests.slice(patchScanStart);
+    const scanRequests = patchScanRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/devices/dev-1/patches/scan');
+    assert.equal(scanRequests.length, 2);
+    assert.ok(scanRequests.every((r) => r.payload?.refresh_metadata === true), 'fresh request option reached the endpoint');
+    assert.equal(patchScanRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/patches/scan').length, 1);
     const patchPickersFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchPolicyPickersBrowserFlow });
     assertBrowser(patchPickersFlow, /data-patch-pickers-e2e="passed"/);
     assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/patch-policies/patch-ai/assignments')?.payload,
@@ -1452,6 +1604,8 @@ try {
     assert.equal(sharedCheck.attachments.length, 2, 'sharing preserves the direct device attachment');
     const usersFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: devicesUserBrowserFlow });
     assertBrowser(usersFlow, /data-devices-user-e2e="passed"/);
+    const rebootFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: rebootBrowserFlow });
+    assertBrowser(rebootFlow, /data-reboot-e2e="passed"/);
     const hardwareFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: hardwareLastUserBrowserFlow });
     assertBrowser(hardwareFlow, /data-hardware-user-e2e="passed"/);
     const csvFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: auditCsvBrowserFlow });

@@ -20,14 +20,15 @@ import (
 // or a colleague who edits a script, cannot ride along on a click that never
 // saw them.
 type PolicyReview struct {
-	Policy        Policy             `json:"policy"`
-	Assignments   []PolicyAssignment `json:"assignments"`
-	Tasks         []Task             `json:"tasks"`
-	Checks        []Check            `json:"checks"`
-	Exclusions    []PolicyExclusion  `json:"exclusions"`
-	PendingTasks  int                `json:"pending_tasks"`
-	PendingChecks int                `json:"pending_checks"`
-	Fingerprint   string             `json:"fingerprint"`
+	Policy            Policy             `json:"policy"`
+	Assignments       []PolicyAssignment `json:"assignments"`
+	Tasks             []Task             `json:"tasks"`
+	Checks            []Check            `json:"checks"`
+	CheckFailureTasks []Task             `json:"check_failure_tasks,omitempty"`
+	Exclusions        []PolicyExclusion  `json:"exclusions"`
+	PendingTasks      int                `json:"pending_tasks"`
+	PendingChecks     int                `json:"pending_checks"`
+	Fingerprint       string             `json:"fingerprint"`
 }
 
 // PatchPolicyReview is the same for a patch policy: its settings and the scopes
@@ -81,8 +82,28 @@ func (r *PolicyReview) Seal() {
 			threshold(c.WarnThreshold), threshold(c.ErrThreshold), c.IntervalSec, c.FailureCount,
 			c.RecoveryCount, c.Hysteresis, c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.Enabled})
 	}
+	type checkFailureTask struct {
+		ID, Name, Shell, Script, ProposedBy, ApprovedBy string
+		ScriptID                                        string
+		TriggerCheckIDs                                 []string
+		TriggerOnWarning                                bool
+		TriggerCooldownSec, TriggerMaxRuns, TimeoutSec  int
+		Enabled                                         bool
+	}
+	cfTasks := make([]checkFailureTask, 0, len(r.CheckFailureTasks))
+	for _, t := range r.CheckFailureTasks {
+		scriptID := ""
+		if t.ScriptID != nil {
+			scriptID = *t.ScriptID
+		}
+		triggers := slices.Clone(t.TriggerCheckIDs)
+		sort.Strings(triggers)
+		cfTasks = append(cfTasks, checkFailureTask{t.ID, t.Name, t.Shell, t.Script, t.ProposedBy, t.ApprovedBy,
+			scriptID, triggers, t.TriggerOnWarning, t.TriggerCooldownSec, t.TriggerMaxRuns, t.TimeoutSec, t.Enabled})
+	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
 	sort.Slice(checks, func(i, j int) bool { return checks[i].ID < checks[j].ID })
+	sort.Slice(cfTasks, func(i, j int) bool { return cfTasks[i].ID < cfTasks[j].ID })
 	p := r.Policy
 	r.Fingerprint = fingerprint(struct {
 		ID, Name, Description, ProposedBy, ApprovedBy string
@@ -90,8 +111,9 @@ func (r *PolicyReview) Seal() {
 		Scopes                                        []string
 		Tasks                                         []task
 		Checks                                        []check
+		CheckFailureTasks                             []checkFailureTask
 		Excluded                                      []string
-	}{p.ID, p.Name, p.Description, p.ProposedBy, p.ApprovedBy, p.Enabled, policyScopes(r.Assignments), tasks, checks, excludedAgents(r.Exclusions)})
+	}{p.ID, p.Name, p.Description, p.ProposedBy, p.ApprovedBy, p.Enabled, policyScopes(r.Assignments), tasks, checks, cfTasks, excludedAgents(r.Exclusions)})
 }
 
 // Seal computes the patch policy review's fingerprint from its content.

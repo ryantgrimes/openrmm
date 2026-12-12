@@ -231,6 +231,7 @@ func proposeMoveDevices(ctx context.Context, tc ToolContext, args json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	auditDeviceOperation(ctx, tc, op)
 	return deviceOpResult(op), nil
 }
 
@@ -253,7 +254,17 @@ func proposeDeleteDevices(ctx context.Context, tc ToolContext, args json.RawMess
 	if err != nil {
 		return nil, err
 	}
+	auditDeviceOperation(ctx, tc, op)
 	return deviceOpResult(op), nil
+}
+
+// auditDeviceOperation records a proposed move or deletion of devices.
+func auditDeviceOperation(ctx context.Context, tc ToolContext, op *models.DeviceOperation) {
+	detail := map[string]any{"operation": op.Kind, "devices": len(op.AgentIDs)}
+	if op.SiteID != nil {
+		detail["site_id"] = *op.SiteID
+	}
+	tc.auditProposal(ctx, tc.Store, "device_operation.propose", op.ID, detail)
 }
 
 func deviceOpResult(op *models.DeviceOperation) map[string]any {

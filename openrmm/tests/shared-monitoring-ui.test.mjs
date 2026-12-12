@@ -137,9 +137,9 @@ test('the device page lists every way a check reaches the device', () => {
   assert.match(text({}), /dmon\.direct/);
 });
 
-test('a policy can include an existing check or task, never one awaiting review or already in it', () => {
+test('a policy can include an existing check or task, never one awaiting review, one that runs on check failure or one already in it', () => {
   const detail = slice(rmm2, 'function PolicyDetail(', '/* ============================ CLIENTS & SITES');
-  assert.match(detail, /const attachable = \(items\) => \(items \|\| \[\]\)\.filter\(\(x\) => !awaitingReview\(x\) && !\(x\.attachments \|\| \[\]\)\.some\(\(a\) => a\.policy_id === policy\.id\)\)/);
+  assert.match(detail, /const attachable = \(items\) => \(items \|\| \[\]\)\.filter\(\(x\) => !awaitingReview\(x\) && x\.schedule_kind !== 'on_check_failure' && !\(x\.attachments \|\| \[\]\)\.some\(\(a\) => a\.policy_id === policy\.id\)\)/);
   assert.match(detail, /api\.attachCheck\(id, \{ policy_id: policy\.id \}\)/);
   assert.match(detail, /api\.attachTask\(id, \{ policy_id: policy\.id \}\)/);
   assert.match(detail, /placeholder=\{t\('attach\.addExistingCheck'\)\}/);

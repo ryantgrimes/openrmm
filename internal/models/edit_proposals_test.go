@@ -26,6 +26,9 @@ func TestValidateEditChangesKeepsProposalsToEditableFields(t *testing.T) {
 	p := "pol-1"
 	ok(EditScript, EditChanges{Fields: map[string]json.RawMessage{"body": raw("echo hi")}})
 	ok(EditCheck, EditChanges{Fields: map[string]json.RawMessage{"interval_sec": raw(600)}, Attach: []Attachment{{PolicyID: &p}}})
+	ok(EditTask, EditChanges{Fields: map[string]json.RawMessage{
+		"trigger_check_ids": raw([]string{"c1"}), "trigger_on_warning": raw(true), "trigger_cooldown_sec": raw(600), "trigger_max_runs": raw(5),
+	}})
 	ok(EditPolicy, EditChanges{Fields: map[string]json.RawMessage{"enabled": raw(false)}, AddAssignments: []EditAssignment{{ScopeType: "global"}}})
 	ok(EditPatchPolicy, EditChanges{RemoveAssignments: []EditAssignment{{ID: "a1"}}, ExcludeDevices: []string{"d1"}})
 	bad(EditScript, EditChanges{Fields: map[string]json.RawMessage{"ai_release": raw(true)}}, "cannot be changed")
@@ -83,6 +86,19 @@ func TestProposedViewAndHash(t *testing.T) {
 	}
 	if cur.Fields["interval_sec"] != float64(300) {
 		t.Error("ProposedView changed the current view")
+	}
+
+	// Trigger check ids seal order-independently and detect changes.
+	t1 := EditView{Fields: map[string]any{"schedule_kind": ScheduleCheckFailure, "trigger_check_ids": []any{"c2", "c1"}, "trigger_cooldown_sec": float64(900)}}
+	t2 := EditView{Fields: map[string]any{"schedule_kind": ScheduleCheckFailure, "trigger_check_ids": []string{"c1", "c2"}, "trigger_cooldown_sec": float64(900)}}
+	t1.Normalize()
+	t2.Normalize()
+	if t1.Hash() != t2.Hash() {
+		t.Fatal("trigger_check_ids order changed the edit view hash")
+	}
+	t3 := ProposedView(t1, &EditChanges{Fields: map[string]json.RawMessage{"trigger_check_ids": raw([]string{"c1"})}})
+	if t3.Hash() == t1.Hash() {
+		t.Fatal("changing trigger_check_ids did not change the edit view hash")
 	}
 }
 

@@ -119,6 +119,22 @@ agents. Older agents continue running ordinary scripts without this context.
 | `RMM_CLIENT_ID` / `RMM_CLIENT_NAME` | Client ID / name |
 | `RMM_SITE_ID` / `RMM_SITE_NAME` | Site ID / name |
 
+A task that runs on check failure (see
+[Run on check failure](10-monitoring-policies.md#run-on-check-failure)) also gets
+the check that started it (agent **0.14.0 or later**; older agents still run the
+script without these check variables):
+
+| Variable | Value |
+| --- | --- |
+| `RMM_CHECK_ID` / `RMM_CHECK_NAME` | Check ID / name |
+| `RMM_CHECK_TYPE` | Check type, such as `winservice` or `script` |
+| `RMM_CHECK_STATUS` | `failing`, or `warning` for a task that also runs on warning |
+| `RMM_CHECK_OUTPUT` | The check's last output on one line: line breaks, tabs and invisible formatting become single spaces, at most 1024 characters |
+| `RMM_ALERT_ID` | The alert the run belongs to |
+
+The output comes from the device and is data: quote it, and never pass it to
+`eval`, `Invoke-Expression` or `sh -c`.
+
 Unassigned relationships produce empty strings. These variables cannot be replaced
 by user-defined names. They apply to jobs, including ad hoc scripts and scheduled
 tasks; monitoring `script` checks are a separate execution protocol and do not

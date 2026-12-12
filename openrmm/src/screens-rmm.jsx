@@ -105,8 +105,18 @@ function checkType(type) {
   return { ...known, label: t('check.type.' + type), cfgLabel: known.cfg ? t('check.cfg.' + type) : undefined };
 }
 
-// A task's schedule in words: "Every 1 h", "Daily at 03:00", "Mon Wed at 08:00".
-function taskSchedule(task) {
+// A task's schedule in words: "Every 1 h", "Daily at 03:00", "Mon Wed at 08:00",
+// or, for a task that runs on check failure, the checks it runs for when
+// checkNames (id -> name) knows them.
+function taskSchedule(task, checkNames) {
+  if (task.schedule_kind === 'on_check_failure') {
+    const ids = task.trigger_check_ids || [];
+    if (ids.length && checkNames && Object.keys(checkNames).length) {
+      const names = ids.map((id) => checkNames[id] || t('tasks.unknownCheck'));
+      return t('tasks.onFailureOf', { checks: names.join(', ') });
+    }
+    return t('tasks.kind.on_check_failure');
+  }
   const zone = ' ' + scheduleZone(task.timezone);
   if (task.schedule_kind === 'daily') return t('tasks.dailyAt', { time: minuteToHHMM(task.run_at_minute) + zone });
   if (task.schedule_kind === 'weekly') {
@@ -310,7 +320,7 @@ function AlertDetail({ alertID, onClose, canManage, onAction, navigate }) {
           {a.status === 'resolved' && a.resolution_note && <div className="rounded-lg bg-oksoft border border-ok/20 px-3 py-2 text-[12px] text-ok">{a.resolution_note}</div>}
         </Card>
         <div><div className="text-[12px] font-semibold text-muted mb-2">{t('alerts.timeline')}</div><div className="space-y-2">
-          {events.slice().reverse().map((e) => <div key={e.id} className="flex gap-3 rounded-lg border border-line bg-card px-3 py-2.5"><div className="mt-1 h-2 w-2 rounded-full bg-brand shrink-0" /><div className="min-w-0 flex-1"><div className="text-[12.5px] text-ink">{tEnum('alerts.event', e.event_type)}</div>{e.message && <div className="text-[11.5px] text-muted mt-0.5 break-words">{e.message}</div>}<div className="text-[10.5px] text-faint mt-1">{e.actor} · {fmtTime(e.created_at)}</div></div></div>)}
+          {events.slice().reverse().map((e) => <div key={e.id} className="flex gap-3 rounded-lg border border-line bg-card px-3 py-2.5"><div className="mt-1 h-2 w-2 rounded-full bg-brand shrink-0" /><div className="min-w-0 flex-1"><div className="text-[12.5px] text-ink">{tEnum('alerts.event', e.event_type)}</div>{e.message && <div className="text-[11.5px] text-muted mt-0.5 break-words">{e.message}</div>}{e.event_type === 'task_run' && e.metadata?.job_id && can('jobs.view') && navigate && <button onClick={() => { onClose(); navigate('jobs', { focus: e.metadata.job_id }); }} className="text-[11.5px] text-muted hover:text-ink flex items-center gap-1 mt-1">{t('djobs.openInJobs')} <Icon name="external" size={12} /></button>}<div className="text-[10.5px] text-faint mt-1">{e.actor} · {fmtTime(e.created_at)}</div></div></div>)}
         </div></div>
       </>}
     </div>
@@ -802,6 +812,12 @@ function EditProposalReview({ id, onClose }) {
   const p = d?.proposal;
   const names = d?.names || {};
   const label = (key) => names[key] || key.slice(key.indexOf(':') + 1);
+  const fieldValue = (key, v) => {
+    if (key === 'trigger_check_ids' && Array.isArray(v)) {
+      return v.length ? v.map((id) => (names['check:' + id] ? `${names['check:' + id]} (${id})` : id)).join('\n') : '—';
+    }
+    return editValue(v);
+  };
   const asgLabel = (a) => (a.scope_type === 'global' ? t('pol.scope.global') : t('sup.group.' + (a.scope_type === 'group' ? 'group' : a.scope_type)) + ': ' + label(a.scope_type + ':' + a.scope_id))
     + (a.os ? ' · ' + a.os : '') + (a.role ? ' · ' + a.role : '');
   const diff = d && !d.gone ? editDiff(d.current, d.proposed) : null;
@@ -837,8 +853,8 @@ function EditProposalReview({ id, onClose }) {
           <div key={f.key} className="space-y-1.5" data-edit-field={f.key}>
             <div className="text-[12px] font-semibold text-ink mono">{f.key}</div>
             <div className="grid md:grid-cols-2 gap-2">
-              <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('edits.before')}</div><CodeBlock code={editValue(f.before)} shell="text" maxHeight={220} showCopy={false} wrap /></div>
-              <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('edits.after')}</div><CodeBlock code={editValue(f.after)} shell="text" maxHeight={220} showCopy={false} wrap /></div>
+              <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('edits.before')}</div><CodeBlock code={fieldValue(f.key, f.before)} shell="text" maxHeight={220} showCopy={false} wrap /></div>
+              <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('edits.after')}</div><CodeBlock code={fieldValue(f.key, f.after)} shell="text" maxHeight={220} showCopy={false} wrap /></div>
             </div>
           </div>
         ))}
@@ -882,7 +898,7 @@ function ProposalBadge() {
 // confirms. Policies, patch policies, tasks, checks, library scripts and script
 // variables all use it, so every review reads the same way. error shows why the
 // confirmation was refused (for a policy, that it changed under the review).
-function ReviewModal({ open, title, intro, children, confirmLabel, onConfirm, onClose, busy, error }) {
+function ReviewModal({ open, title, intro, children, confirmLabel, onConfirm, onClose, busy, error, confirmDisabled }) {
   if (!open) return null;
   return (
     <Modal open onClose={busy ? () => {} : onClose} width="max-w-2xl">
@@ -898,7 +914,7 @@ function ReviewModal({ open, title, intro, children, confirmLabel, onConfirm, on
         {error && <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft p-3 text-[12.5px] text-bad">{error}</div>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={busy}>{t('action.cancel')}</Button>
-          <Button variant="primary" icon="check" loading={busy} onClick={onConfirm}>{confirmLabel}</Button>
+          <Button variant="primary" icon="check" loading={busy} disabled={!!confirmDisabled} onClick={onConfirm}>{confirmLabel}</Button>
         </div>
       </div>
     </Modal>
@@ -955,12 +971,38 @@ function TargetChips({ os, role }) {
 }
 
 // TaskReview shows what approving a task switches on: where and when it runs,
-// and the script itself, in full.
-function TaskReview({ task, target, scriptName }) {
+// and the script itself, in full. A task that runs on check failure runs
+// where its checks fail: the review names those checks, where each applies
+// (when checksById is supplied), and its limits.
+function TaskReview({ task, target, scriptName, checkNames, checksById, devMap, policies, checksLoading }) {
+  const onFailure = task.schedule_kind === 'on_check_failure';
+  const ids = task.trigger_check_ids || [];
+  let failureTarget = t('tasks.whereChecksFail');
+  if (onFailure && checksLoading) {
+    failureTarget = t('state.loading');
+  } else if (onFailure && checksById && ids.length) {
+    const labelFor = (a) => a.name || (a.policy_id ? (policies || []).find((p) => p.id === a.policy_id)?.name || a.policy_id : devMap?.[a.agent_id]?.hostname || a.agent_id);
+    const agentIds = new Set();
+    const parts = ids.map((id) => {
+      const c = checksById[id];
+      if (!c) return t('tasks.unknownCheck');
+      (c.instances || []).forEach((inst) => inst.agent_id && agentIds.add(inst.agent_id));
+      const where = (c.attachments || []).map(labelFor).join(', ') || t('attach.notInUse');
+      return `${c.name} (${where})`;
+    });
+    const summary = agentIds.size > 0 && typeof tn === 'function' ? ` — ${tn('tasks.agents', agentIds.size)}` : '';
+    failureTarget = parts.join('; ') + summary;
+  }
+  const scheduleNames = checkNames || (checksById && Object.fromEntries(Object.values(checksById).map((c) => [c.id, c.name])));
   return (
     <div className="space-y-2">
-      <ReviewRow label={t('review.target')}>{target || '—'}</ReviewRow>
-      <ReviewRow label={t('review.schedule')}>{taskSchedule(task)}</ReviewRow>
+      <ReviewRow label={t('review.target')}>{onFailure ? failureTarget : target || '—'}</ReviewRow>
+      <ReviewRow label={t('review.schedule')}>{onFailure && checksLoading ? t('state.loading') : taskSchedule(task, scheduleNames)}</ReviewRow>
+      {onFailure && <>
+        {task.trigger_on_warning && <ReviewRow label={t('tasks.triggerOnWarning')}>✓</ReviewRow>}
+        <ReviewRow label={t('tasks.triggerCooldown')}>{fmtDuration(task.trigger_cooldown_sec || 900)}</ReviewRow>
+        <ReviewRow label={t('tasks.triggerMaxRuns')}>{task.trigger_max_runs || 3}</ReviewRow>
+      </>}
       <ReviewRow label={t('review.timeout')}>{fmtDuration(task.timeout_sec || 600)}</ReviewRow>
       {task.proposed_by && <ReviewRow label={t('review.proposedByLabel')}>{task.proposed_by}</ReviewRow>}
       {task.script_id
@@ -995,6 +1037,9 @@ function TasksScreen() {
   const devMap = useDeviceMap();
   const policiesQ = useQuery(['pols-t'], () => can('policies.view') ? api.listPolicies() : Promise.resolve({ policies: [] }), { invalidateOn: ['policies'] });
   const scriptsQ = useQuery(['scripts-t'], () => can('scripts.view') ? api.listScripts() : Promise.resolve({ scripts: [] }), { invalidateOn: ['scripts'] });
+  // Names and definitions of the checks a task that runs on check failure is linked to.
+  const checksQ = useQuery(['checks-t'], () => can('checks.view') ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
+  const checkNames = {}; const checksById = {}; (checksQ.data?.checks || []).forEach((c) => { checkNames[c.id] = c.name; checksById[c.id] = c; });
   const [editing, setEditing] = useState(null);
   const [confirmToggleTask, setConfirmToggleTask] = useState(null);
   // An AI proposal is switched on through its review, never a bare toggle.
@@ -1044,11 +1089,11 @@ function TasksScreen() {
               return (
                 <tr key={task.id} className="hover:bg-elevated/40 transition">
                   <td className="px-4 py-3"><div className="flex items-center gap-2"><Icon name="tasks" size={15} className="text-muted" /><span className="text-[13px] text-ink font-medium">{task.name}</span>{awaitingReview(task) && <ProposalBadge />}</div></td>
-                  <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted"><AppliesTo item={task} devMap={devMap} policies={policiesQ.data?.policies || []} /></td>
-                  <td className="px-3 py-3 text-[12.5px] text-muted flex items-center gap-1.5 flex-wrap"><Icon name="clock" size={13} className="text-faint" />{taskSchedule(task)}{task.timeout_sec && task.timeout_sec !== 600 && <span className="text-[11.5px] text-faint">· {t('jobs.timeoutValue', { duration: fmtDuration(task.timeout_sec) })}</span>}</td>
+                  <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted">{task.schedule_kind === 'on_check_failure' ? t('tasks.whereChecksFail') : <AppliesTo item={task} devMap={devMap} policies={policiesQ.data?.policies || []} />}</td>
+                  <td className="px-3 py-3 text-[12.5px] text-muted flex items-center gap-1.5 flex-wrap"><Icon name={task.schedule_kind === 'on_check_failure' ? 'alert' : 'clock'} size={13} className="text-faint" />{taskSchedule(task, checkNames)}{task.timeout_sec && task.timeout_sec !== 600 && <span className="text-[11.5px] text-faint">· {t('jobs.timeoutValue', { duration: fmtDuration(task.timeout_sec) })}</span>}</td>
                   <td className="px-3 py-3 hidden lg:table-cell text-[12px] text-faint">{sc?.name || t('tasks.inline')}</td>
                   <td className="px-3 py-3"><Toggle checked={task.enabled} onChange={() => (!task.enabled && awaitingReview(task) ? setReviewTask(task) : setConfirmToggleTask(task))} disabled={!can('tasks.manage')} /></td>
-                  <td className="px-4 py-3 text-right">{can('tasks.manage') && <div className="flex items-center justify-end gap-1">{!awaitingReview(task) && <Button size="sm" variant="ghost" icon="play" onClick={() => askRun(task)}>{t('action.runNow')}</Button>}<Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(task)}>{t('action.edit')}</Button></div>}</td>
+                  <td className="px-4 py-3 text-right">{can('tasks.manage') && <div className="flex items-center justify-end gap-1">{!awaitingReview(task) && task.schedule_kind !== 'on_check_failure' && <Button size="sm" variant="ghost" icon="play" onClick={() => askRun(task)}>{t('action.runNow')}</Button>}<Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(task)}>{t('action.edit')}</Button></div>}</td>
                 </tr>
               );
             })}
@@ -1058,10 +1103,11 @@ function TasksScreen() {
       </Card>
       {editing && <TaskEditor task={editing === 'new' ? null : editing} onClose={() => setEditing(null)} devMap={devMap} policies={policiesQ.data?.policies || []} scripts={scriptsQ.data?.scripts || []} />}
       <ReviewModal open={!!reviewTask} onClose={() => setReviewTask(null)} busy={reviewBusy}
+        confirmDisabled={reviewTask?.schedule_kind === 'on_check_failure' && checksQ.loading}
         title={reviewTask && t('review.taskTitle', { name: reviewTask.name })} intro={t('review.taskIntro')}
         confirmLabel={t('review.approve')}
         onConfirm={async () => { setReviewBusy(true); try { await toggle(reviewTask); setReviewTask(null); } finally { setReviewBusy(false); } }}>
-        {reviewTask && <TaskReview task={reviewTask} target={devMap[reviewTask.agent_id]?.hostname || polMap[reviewTask.policy_id]?.name} scriptName={scriptMap[reviewTask.script_id]?.name} />}
+        {reviewTask && <TaskReview task={reviewTask} target={devMap[reviewTask.agent_id]?.hostname || polMap[reviewTask.policy_id]?.name} scriptName={scriptMap[reviewTask.script_id]?.name} checkNames={checkNames} checksById={checksById} devMap={devMap} policies={policiesQ.data?.policies || []} checksLoading={checksQ.loading} />}
       </ReviewModal>
       <ConfirmDialog open={!!confirmToggleTask} onClose={() => setConfirmToggleTask(null)} onConfirm={() => toggle(confirmToggleTask)}
         title={confirmToggleTask?.enabled ? t('tasks.disableTitle') : t('tasks.enableTitle')}
@@ -1075,6 +1121,24 @@ function TasksScreen() {
           ? t('tasks.noTargets')
           : t('tasks.runBody', { name: runningTask.task.name, agents: tn('tasks.agents', runningTask.count) }))} />
     </Page>
+  );
+}
+
+// The checks a task that runs on check failure is linked to: chips, and a
+// picker for one more. Server rules are left out by the caller; they do not
+// run on a device.
+function TriggerChecksField({ value, onChange, checks }) {
+  const byId = {}; checks.forEach((c) => byId[c.id] = c);
+  const options = checks.filter((c) => !value.includes(c.id)).map((c) => ({ value: c.id, label: c.name }));
+  return (
+    <div className="space-y-2">
+      {value.length > 0 && <div className="flex flex-wrap gap-1.5">{value.map((id) => (
+        <span key={id} className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-md bg-app border border-line2 text-[12px] text-ink">
+          {byId[id]?.name || t('tasks.unknownCheck')}
+          <button type="button" onClick={() => onChange(value.filter((x) => x !== id))} className="text-faint hover:text-bad p-0.5" aria-label={t('action.remove')}><Icon name="close" size={13} /></button>
+        </span>))}</div>}
+      <Combobox value="" onChange={(id) => id && !value.includes(id) && onChange([...value, id])} options={options} placeholder={t('tasks.chooseChecks')} />
+    </div>
   );
 }
 
@@ -1097,6 +1161,18 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
   const [timezone, setTimezone] = useState(task ? scheduleZone(task.timezone) : browserTimezone());
   const [timeoutSec, setTimeoutSec] = useState(task?.timeout_sec ?? 600);
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
+  // A task that runs on check failure: its checks and limits.
+  const [triggerChecks, setTriggerChecks] = useState(task?.trigger_check_ids || []);
+  const [onWarning, setOnWarning] = useState(!!task?.trigger_on_warning);
+  const [cooldownMin, setCooldownMin] = useState(Math.round((task?.trigger_cooldown_sec || 900) / 60));
+  const [cooldownEdited, setCooldownEdited] = useState(false);
+  const [maxRuns, setMaxRuns] = useState(task?.trigger_max_runs || 3);
+  const onFailure = kind === 'on_check_failure';
+  const checksQ = useQuery(['task-trigger-checks'], () => can('checks.view') ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
+  const deviceChecks = (checksQ.data?.checks || []).filter((c) => !SERVER_RULE_TYPES.includes(c.type) && !awaitingReview(c));
+  const cooldownNum = Number(cooldownMin), maxRunsNum = Number(maxRuns);
+  const limitsOk = !onFailure || (String(cooldownMin).trim() !== '' && Number.isInteger(cooldownNum) && cooldownNum >= 1 && cooldownNum <= 1440
+    && String(maxRuns).trim() !== '' && Number.isInteger(maxRunsNum) && maxRunsNum >= 1 && maxRunsNum <= 100);
   const [busy, setBusy] = useState(false);
   // An AI proposal is switched on through its review in the list, which shows
   // its script in full. Edited here, it stays off.
@@ -1109,12 +1185,22 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
 
   const save = async () => {
     if (kind === 'weekly' && (daysOfWeek === 0 || times.length === 0)) { toast.error(t('tasks.pickWeekday')); return; }
+    if (onFailure && triggerChecks.length === 0) { toast.error(t('tasks.pickCheck')); return; }
     setBusy(true);
     const sc = scripts.find((s) => s.id === scriptId);
-    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: Number(intervalSec), run_at_minute: Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec) };
+    const cooldownSec = !cooldownEdited && task?.trigger_cooldown_sec ? task.trigger_cooldown_sec : cooldownNum * 60;
+    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: onFailure ? 0 : Number(intervalSec), run_at_minute: onFailure ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec),
+      ...(onFailure ? { trigger_check_ids: triggerChecks, trigger_on_warning: onWarning, trigger_cooldown_sec: cooldownSec, trigger_max_runs: maxRunsNum } : { trigger_check_ids: [] }) };
     try {
-      if (task) { await api.updateTask(task.id, body); await syncAttachments('task', task.id, initialAtts, atts); }
-      else await api.createTask({ ...body, attachments: atts });
+      // A task that runs on check failure has no targets: when switching from
+      // a scheduled task, clear_targets removes its targets atomically inside
+      // the server's update transaction so a validation failure leaves nothing
+      // half-saved.
+      if (task) {
+        if (onFailure) { await api.updateTask(task.id, initialAtts.length ? { ...body, clear_targets: true } : body); }
+        else { await api.updateTask(task.id, body); await syncAttachments('task', task.id, initialAtts, atts); }
+      }
+      else await api.createTask(onFailure ? body : { ...body, attachments: atts });
       toast.success(task ? t('tasks.updated') : t('tasks.created')); onClose();
     }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
@@ -1130,14 +1216,14 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
       <div className="px-5 py-4 border-b border-line flex items-center justify-between"><div className="text-[15px] font-semibold text-ink">{task ? t('tasks.editTitle') : t('tasks.newTitle')}</div><button onClick={onClose} className="text-faint hover:text-ink"><Icon name="close" size={18} /></button></div>
       <div className="p-5 space-y-4">
         <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('tasks.namePlaceholder')} /></Field>
-        <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />
-        <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>
+        {!onFailure && <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />}
+        {!onFailure && <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
         <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={setScriptId} placeholder={t('tasks.chooseScript')}
           options={scripts.map((s) => ({ value: s.id, label: s.name }))} /></Field>
         {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
         <Field label={t('tasks.schedule')}>
           <div className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit mb-2">
-            {['interval', 'daily', 'weekly'].map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-elevated text-ink' : 'text-faint hover:text-muted')}>{l}</button>)}
+            {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-elevated text-ink' : 'text-faint hover:text-muted')}>{l}</button>)}
           </div>
           {kind === 'interval' && (
             <div className="flex items-center gap-2"><span className="text-[12.5px] text-muted">{t('tasks.everyLabel')}</span><Input type="number" value={Math.round(intervalSec / 60)} onChange={(e) => setIntervalSec(Number(e.target.value) * 60)} className="w-24" /><span className="text-[12.5px] text-muted">{t('tasks.minutes')}</span></div>
@@ -1166,12 +1252,22 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
               </div>
             </div>
           )}
+          {onFailure && <div className="text-[12px] text-muted leading-relaxed">{t('tasks.onFailureHint')}</div>}
         </Field>
-        {kind !== 'interval' && <Field label={t('schedule.timezone')} hint={t('schedule.timezoneHint')}><TimezoneSelect value={timezone} onChange={setTimezone} /></Field>}
+        {onFailure && <>
+          <Field label={t('tasks.triggerChecks')} hint={t('tasks.triggerChecksHint')}><TriggerChecksField value={triggerChecks} onChange={setTriggerChecks} checks={deviceChecks} /></Field>
+          <label className="flex items-center gap-2.5"><Toggle checked={onWarning} onChange={setOnWarning} /><span className="text-[13px] text-ink">{t('tasks.triggerOnWarning')}</span></label>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={t('tasks.triggerCooldown')} hint={t('tasks.triggerCooldownHint')}><div className="flex items-center gap-2"><Input type="number" min={1} max={1440} step={1} value={cooldownMin} onChange={(e) => { setCooldownMin(e.target.value); setCooldownEdited(true); }} className="w-24" /><span className="text-[12.5px] text-muted">{t('tasks.minutes')}</span></div></Field>
+            <Field label={t('tasks.triggerMaxRuns')} hint={t('tasks.triggerMaxRunsHint')}><Input type="number" min={1} max={100} step={1} value={maxRuns} onChange={(e) => setMaxRuns(e.target.value)} className="w-24" /></Field>
+          </div>
+          <div className="text-[11.5px] text-faint leading-relaxed">{t('tasks.triggerVarsHint')}</div>
+        </>}
+        {kind !== 'interval' && !onFailure && <Field label={t('schedule.timezone')} hint={t('schedule.timezoneHint')}><TimezoneSelect value={timezone} onChange={setTimezone} /></Field>}
         <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
         <label className="flex items-center gap-2.5"><Toggle checked={enabled} onChange={setEnabled} disabled={pendingReview} /><span className="text-[13px] text-ink">{t('checks.enabledLabel')}</span>{pendingReview && <ProposalBadge />}</label>
       </div>
-      <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">{task && can('tasks.manage') && <Button variant="danger" icon="trash" onClick={del}>{t('action.delete')}</Button>}<div className="flex-1" /><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} disabled={!timeoutOk} onClick={save}>{task ? t('tasks.save') : t('tasks.create')}</Button></div>
+      <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">{task && can('tasks.manage') && <Button variant="danger" icon="trash" onClick={del}>{t('action.delete')}</Button>}<div className="flex-1" /><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} disabled={!timeoutOk || !limitsOk} onClick={save}>{task ? t('tasks.save') : t('tasks.create')}</Button></div>
     </Modal>
     <ConfirmDialog open={confirmDel} onClose={() => setConfirmDel(false)} onConfirm={doDelete} danger title={t('tasks.deletePrompt')} body="" confirmLabel={t('action.delete')} />
     </>

@@ -1494,3 +1494,173 @@ ALTER TABLE jobs
 -- holds only the unfinished few.
 CREATE INDEX IF NOT EXISTS idx_jobs_task_unfinished ON jobs (task_id, agent_id)
     WHERE status IN ('pending', 'sent', 'running');
+
+-- Migration 048: OS reboot observations separated from reboot requests.
+-- Legacy agents retain an unknown observation status.
+ALTER TABLE agents ADD COLUMN reboot_status TEXT NOT NULL DEFAULT 'unknown'
+ CHECK (reboot_status IN ('unknown','required','not_required'));
+ALTER TABLE agents ADD COLUMN reboot_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN reboot_checked_at TIMESTAMPTZ;
+ALTER TABLE agents ADD COLUMN reboot_boot_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN reboot_requested_at TIMESTAMPTZ;
+ALTER TABLE agents ADD COLUMN reboot_observed_at TIMESTAMPTZ;
+ALTER TABLE agents ADD COLUMN reboot_request_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN reboot_request_previous_at TIMESTAMPTZ;
+
+-- Before OS observations, pending flags came from patch installation results.
+ALTER TABLE agents ADD COLUMN reboot_patch_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agents ADD COLUMN reboot_patch_required_at TIMESTAMPTZ;
+UPDATE agents SET reboot_patch_required=TRUE,
+ reboot_patch_required_at=COALESCE(reboot_pending_since, now()) WHERE reboot_pending;
+
+-- Track server-dispatched install request IDs and consumed reboot results:
+-- unsolicited agent IDs cannot grow the table or forge reboot generations, and
+-- delayed A-B-A replays cannot resurrect a cleared flag. Empty IDs share one
+-- conservative lifetime slot per agent.
+CREATE TABLE agent_reboot_patch_results (
+ agent_id UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL CHECK (octet_length(request_id)<=128),
+ dispatched_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ recorded_at TIMESTAMPTZ,
+ PRIMARY KEY (agent_id, request_id)
+);
+CREATE INDEX idx_agent_reboot_patch_results_retention
+ ON agent_reboot_patch_results (COALESCE(recorded_at, dispatched_at))
+ WHERE request_id <> '';
+INSERT INTO agent_reboot_patch_results (agent_id,request_id,recorded_at)
+ SELECT id,'',now() FROM agents WHERE reboot_pending;
+
+-- Migration 049: patch scan attempts and catalog freshness.
+-- Each attempt is reserved before delivery. Server timestamps only.
+CREATE TABLE agent_patch_scan_state (
+ agent_id UUID PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL DEFAULT '',
+ refresh_metadata BOOLEAN NOT NULL DEFAULT FALSE,
+ status TEXT NOT NULL DEFAULT 'unknown',
+ last_attempt TIMESTAMPTZ,
+ deadline TIMESTAMPTZ,
+ last_success TIMESTAMPTZ,
+ last_metadata_refresh TIMESTAMPTZ,
+ scan_mode TEXT NOT NULL DEFAULT 'legacy',
+ error_code TEXT NOT NULL DEFAULT '',
+ consecutive_failures INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO agent_patch_scan_state (agent_id, last_success)
+SELECT id, last_patch_scan FROM agents WHERE last_patch_scan IS NOT NULL;
+
+-- An inventory observation predating an install claim must not reopen it.
+ALTER TABLE agent_patches ADD COLUMN install_claimed_at TIMESTAMPTZ;
+ALTER TABLE agent_patches ADD COLUMN install_result_at TIMESTAMPTZ;
+
+-- Migration 050: Client and Site alert email recipient routing.
+CREATE TABLE IF NOT EXISTS notification_routes (
+    id UUID PRIMARY KEY,
+    client_id UUID UNIQUE REFERENCES clients(id) ON DELETE CASCADE,
+    site_id UUID UNIQUE REFERENCES sites(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('inherit','selected')),
+    version BIGINT NOT NULL CHECK (version > 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_by TEXT NOT NULL,
+    CHECK ((client_id IS NOT NULL)::int + (site_id IS NOT NULL)::int = 1)
+);
+CREATE TABLE IF NOT EXISTS notification_route_users (
+    route_id UUID NOT NULL REFERENCES notification_routes(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (route_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_route_users_user ON notification_route_users (user_id);
+CREATE INDEX IF NOT EXISTS idx_user_scopes_type_id ON user_scopes (scope_type, scope_id);
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS notification_route_snapshot JSONB NOT NULL DEFAULT '{"mode":"automatic"}'
+    CHECK (jsonb_typeof(notification_route_snapshot) = 'object');
+
+-- Migration 051: tasks that run when a check fails (#350).
+ALTER TABLE tasks
+    ADD COLUMN IF NOT EXISTS trigger_on_warning BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS trigger_cooldown_sec INTEGER NOT NULL DEFAULT 900,
+    ADD COLUMN IF NOT EXISTS trigger_max_runs INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_trigger_limits_valid;
+ALTER TABLE tasks ADD CONSTRAINT tasks_trigger_limits_valid CHECK (
+    trigger_cooldown_sec BETWEEN 60 AND 86400 AND trigger_max_runs BETWEEN 1 AND 100);
+
+CREATE TABLE IF NOT EXISTS task_check_triggers (
+    task_id  UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    check_id UUID NOT NULL REFERENCES checks(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, check_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_check_triggers_check ON task_check_triggers (check_id);
+
+-- One decision per task and alert. The unique key is what makes a retried
+-- check state start the task once: the retry finds the row and stops. The
+-- check's name, type, status and output are kept as they were when the task
+-- started, for the job's RMM_CHECK_* variables and the alert timeline.
+CREATE TABLE IF NOT EXISTS task_check_runs (
+    id           UUID PRIMARY KEY,
+    task_id      UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    check_id     UUID NOT NULL REFERENCES checks(id) ON DELETE CASCADE,
+    agent_id     UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    alert_id     UUID NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+    job_id       UUID REFERENCES jobs(id) ON DELETE SET NULL,
+    outcome      TEXT NOT NULL,
+    detail       TEXT NOT NULL DEFAULT '',
+    check_name   TEXT NOT NULL,
+    check_type   TEXT NOT NULL,
+    check_status TEXT NOT NULL,
+    check_output TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT task_check_runs_outcome_valid CHECK (outcome IN ('started', 'limit', 'failed')),
+    CONSTRAINT task_check_runs_once_per_alert UNIQUE (task_id, alert_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_check_runs_recent
+    ON task_check_runs (task_id, check_id, agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_check_runs_job ON task_check_runs (job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_task_check_runs_alert ON task_check_runs (alert_id);
+
+ALTER TABLE jobs
+    ADD COLUMN IF NOT EXISTS requires_check_vars BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE check_states
+    ADD COLUMN IF NOT EXISTS last_timed_out BOOLEAN NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION task_check_trigger_guard() RETURNS TRIGGER AS $$
+DECLARE
+    kind TEXT;
+BEGIN
+    SELECT schedule_kind INTO kind FROM tasks WHERE id = NEW.task_id;
+    IF kind IS DISTINCT FROM 'on_check_failure' THEN
+        RAISE EXCEPTION 'only on_check_failure tasks may have check triggers' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM task_attachments WHERE task_id = NEW.task_id) THEN
+        RAISE EXCEPTION 'an on_check_failure task may not have targets of its own' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS task_check_triggers_guard ON task_check_triggers;
+CREATE TRIGGER task_check_triggers_guard
+    BEFORE INSERT OR UPDATE ON task_check_triggers
+    FOR EACH ROW EXECUTE FUNCTION task_check_trigger_guard();
+
+CREATE OR REPLACE FUNCTION task_attachment_trigger_guard() RETURNS TRIGGER AS $$
+DECLARE
+    kind TEXT;
+BEGIN
+    SELECT schedule_kind INTO kind FROM tasks WHERE id = NEW.task_id;
+    IF kind = 'on_check_failure' OR EXISTS (SELECT 1 FROM task_check_triggers WHERE task_id = NEW.task_id) THEN
+        RAISE EXCEPTION 'an on_check_failure task may not have targets of its own' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS task_attachments_trigger_guard ON task_attachments;
+CREATE TRIGGER task_attachments_trigger_guard
+    BEFORE INSERT OR UPDATE ON task_attachments
+    FOR EACH ROW EXECUTE FUNCTION task_attachment_trigger_guard();
+
+CREATE OR REPLACE FUNCTION audit_is_machine_written(action TEXT) RETURNS BOOLEAN AS $$
+    SELECT action IN ('job.automated', 'job.result', 'task.check_failure_run');
+$$ LANGUAGE sql IMMUTABLE;
+
+-- The alert timeline records each decision.
+ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS alert_events_type_valid;
+ALTER TABLE alert_events ADD CONSTRAINT alert_events_type_valid CHECK (
+    event_type IN ('opened', 'occurrence', 'escalated', 'acknowledged',
+                   'resolved', 'reopened', 'suppressed', 'unsuppressed', 'task_run'));

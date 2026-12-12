@@ -42,6 +42,7 @@ func (s *Server) createClient(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditConfig(r, "client.create", c.ID, map[string]any{"name": c.Name})
 	writeJSON(w, http.StatusCreated, c)
 }
 
@@ -57,10 +58,12 @@ func (s *Server) updateClient(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return
 	}
+	previous, _ := s.store.ScopeName(r.Context(), models.ScopeClient, id)
 	if err := s.store.RenameClient(r.Context(), id, in.Name); err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	s.auditConfig(r, "client.update", id, map[string]any{"name": in.Name, "previous_name": previous})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -69,10 +72,12 @@ func (s *Server) deleteClient(w http.ResponseWriter, r *http.Request) {
 	if !s.requireScope(w, r, models.ScopeClient, id) {
 		return
 	}
+	name, _ := s.store.ScopeName(r.Context(), models.ScopeClient, id)
 	if err := s.store.DeleteClient(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditConfig(r, "client.delete", id, map[string]any{"name": name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -112,6 +117,7 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditConfig(r, "site.create", site.ID, map[string]any{"name": site.Name, "client_id": in.ClientID})
 	writeJSON(w, http.StatusCreated, site)
 }
 
@@ -127,10 +133,12 @@ func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return
 	}
+	previous, _ := s.store.ScopeName(r.Context(), models.ScopeSite, id)
 	if err := s.store.RenameSite(r.Context(), id, in.Name); err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	s.auditConfig(r, "site.update", id, map[string]any{"name": in.Name, "previous_name": previous})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -139,6 +147,7 @@ func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireScope(w, r, models.ScopeSite, id) {
 		return
 	}
+	name, _ := s.store.ScopeName(r.Context(), models.ScopeSite, id)
 	if err := s.store.DeleteSite(r.Context(), id); err != nil {
 		// A site with devices is refused on purpose, and the reason has to reach
 		// the person: it used to surface as "internal server error".
@@ -153,6 +162,7 @@ func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.auditConfig(r, "site.delete", id, map[string]any{"name": name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -197,6 +207,11 @@ func (s *Server) updateDeviceMeta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	before, err := s.store.GetAgent(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
 	if err := s.store.SetAgentMeta(r.Context(), id, in.Description, in.Note); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -205,6 +220,13 @@ func (s *Server) updateDeviceMeta(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// Which fields changed, never their text: a note can hold anything.
+	if changed := changedFieldNames([]auditField{
+		{"description", before.Description, out.Description},
+		{"note", before.Note, out.Note},
+	}); len(changed) > 0 {
+		s.auditConfig(r, "device.update", id, map[string]any{"hostname": out.Hostname, "changed": changed})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

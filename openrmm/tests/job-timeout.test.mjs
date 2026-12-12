@@ -93,6 +93,8 @@ function taskEditorHarness(task, { scripts = [] } = {}) {
     useState: h.useState,
     useAuth: () => ({ can: () => true }),
     useToast: () => ({ success() {}, info() {}, error(...a) { calls.push(['error', a]); } }),
+    useQuery: () => ({ data: { checks: [] } }),
+    SERVER_RULE_TYPES: [],
     t: tUnits, cx: (...v) => v.filter(Boolean).join(' '),
     scheduleZone: (z) => z || 'UTC',
     browserTimezone: () => 'UTC',

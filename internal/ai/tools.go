@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/p1ngu/rmm/internal/config"
 	"github.com/p1ngu/rmm/internal/jobs"
@@ -103,7 +104,7 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "list_patches",
-			Description: "List the OS patches/updates currently missing on a device (Windows KBs, Linux advisories) with their classification (security/critical/...), status and whether a reboot is needed. Read-only — installing patches is a human/policy action.",
+			Description: "List the OS patches/updates currently missing on a device (Windows KBs, Linux advisories) with their classification (security/critical/...), status, reboot requirement and scan_state freshness/last attempt/error, plus the device's reboot status (required/not_required/unknown; observation_fresh=false means it is the last known state, not a current one). Cached, legacy, failed or stale scans do not prove compliance; OS packages exclude Docker images and locally installed applications. Read-only — installing patches is a human/policy action.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"agent_id":{"type":"string","description":"target device id"}},"required":["agent_id"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -151,20 +152,24 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_task",
-			Description: "Propose a SCHEDULED task (a script that runs on a schedule) for one device or for a policy. This DOES NOT create working automation: the task is created DISABLED and never runs until a person reviews and enables it in the console. Always tell the user their review is required. Use propose_script instead for something that should run once.",
+			Description: "Propose a SCHEDULED task (a script that runs on a schedule) for one device or for a policy, or a task that runs ON CHECK FAILURE (schedule_kind on_check_failure): it runs on the device where one of its checks fails, once per alert, and has no targets of its own. Its script gets RMM_CHECK_ID, RMM_CHECK_NAME, RMM_CHECK_TYPE, RMM_CHECK_STATUS, RMM_CHECK_OUTPUT (one line) and RMM_ALERT_ID as environment variables (not in cmd). Server alert rules cannot be linked; get check ids from list_checks. This DOES NOT create working automation: the task is created DISABLED and never runs until a person reviews and enables it in the console. Always tell the user their review is required. Use propose_script instead for something that should run once.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
-				"agent_id":{"type":"string","description":"target device id; give this OR policy_id, never both"},
+				"agent_id":{"type":"string","description":"target device id; give this OR policy_id, never both; leave both out for on_check_failure"},
 				"policy_id":{"type":"string","description":"target policy id; the task then applies to every device the policy is assigned to"},
 				"name":{"type":"string","description":"short name for the task"},
 				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
 				"script":{"type":"string","description":"the full script source"},
-				"schedule_kind":{"type":"string","enum":["interval","daily","weekly"],"description":"how it repeats"},
+				"schedule_kind":{"type":"string","enum":["interval","daily","weekly","on_check_failure"],"description":"how it repeats, or on_check_failure to run where one of its checks fails"},
 				"interval_sec":{"type":"integer","description":"interval schedules: seconds between runs"},
 				"run_at_minute":{"type":"integer","description":"daily schedules: minutes since midnight in timezone (0-1439)"},
 				"days_of_week":{"type":"integer","description":"weekly schedules: bitmask, bit 0 = Sunday, in timezone"},
 				"run_at_minutes":{"type":"array","items":{"type":"integer"},"description":"weekly schedules: times of day, minutes since midnight in timezone"},
 				"timezone":{"type":"string","description":"IANA time zone the times of day are in, daylight saving included, such as America/New_York. Default UTC. When the user gives a local time without a zone, ask for it rather than guess"},
-				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"}
+				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"},
+				"trigger_check_ids":{"type":"array","items":{"type":"string"},"maxItems":50,"description":"on_check_failure: ids of the checks it runs for (1-50); each must apply only to devices the user may change"},
+				"trigger_on_warning":{"type":"boolean","description":"on_check_failure: also run when a check reaches warning (default false: failing only)"},
+				"trigger_cooldown_sec":{"type":"integer","minimum":60,"maximum":86400,"description":"on_check_failure: least time between two runs for the same check and device (60-86400, default 900)"},
+				"trigger_max_runs":{"type":"integer","minimum":1,"maximum":100,"description":"on_check_failure: most runs for the same check and device in 24 hours (1-100, default 3)"}
 			},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -559,7 +564,42 @@ func listPatches(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"patches": ps}, nil
+	state, err := tc.Store.GetPatchScanState(ctx, in.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	agent, err := tc.Store.GetAgent(ctx, in.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"patches": ps, "scan_state": state, "reboot": deviceRebootStatus(agent)}, nil
+}
+
+// rebootStatus is the device's last operating-system reboot observation, the
+// same fields the console's reboot badge reads. observation_fresh is false when
+// the device is offline or has not reported recently, so a stale "not_required"
+// is never presented as a current fact.
+type rebootStatus struct {
+	Status           string     `json:"status"`
+	Reason           string     `json:"reason,omitempty"`
+	CheckedAt        *time.Time `json:"checked_at,omitempty"`
+	ObservationFresh bool       `json:"observation_fresh"`
+	Pending          bool       `json:"pending"`
+	PendingSince     *time.Time `json:"pending_since,omitempty"`
+	RequestedAt      *time.Time `json:"requested_at,omitempty"`
+	ObservedAt       *time.Time `json:"observed_at,omitempty"`
+}
+
+func deviceRebootStatus(a *models.Agent) rebootStatus {
+	out := rebootStatus{Status: a.RebootStatus, Reason: a.RebootReason, CheckedAt: a.RebootCheckedAt,
+		Pending: a.RebootPending, PendingSince: a.RebootPendingSince, RequestedAt: a.RebootRequestedAt, ObservedAt: a.RebootObservedAt}
+	if out.Status == "" {
+		out.Status = "unknown"
+	}
+	if a.RebootObservationFresh != nil {
+		out.ObservationFresh = *a.RebootObservationFresh
+	}
+	return out
 }
 
 func proposeScript(ctx context.Context, tc ToolContext, args json.RawMessage) ToolResult {

@@ -22,6 +22,7 @@ import (
 	"github.com/p1ngu/rmm/internal/notify"
 	"github.com/p1ngu/rmm/internal/patches"
 	"github.com/p1ngu/rmm/internal/protocol"
+	"github.com/p1ngu/rmm/internal/remote"
 	"github.com/p1ngu/rmm/internal/store"
 )
 
@@ -36,6 +37,20 @@ const checkTimeoutGrace = 30 * time.Second
 
 // checkDispatchTimeout is the execution deadline: the check's timeout plus
 // checkTimeoutGrace. The agent still stops the check at timeout_sec.
+// checkDueSlack absorbs the small difference between two ticks' clocks (each
+// tick reads the time after listing agents), so a check whose interval is a
+// multiple of the 30-second tick runs on that tick and not one tick later.
+// It stays under a second: intervals are whole seconds, so one that is not a
+// multiple of the tick is at least a second past the tick before it and is
+// never run early.
+const checkDueSlack = 500 * time.Millisecond
+
+// checkDue reports whether a check last dispatched at last is due at now. An
+// interval that is not a multiple of the tick runs on the first tick after it.
+func checkDue(last, now time.Time, intervalSec int) bool {
+	return last.IsZero() || now.Sub(last)+checkDueSlack >= time.Duration(intervalSec)*time.Second
+}
+
 func checkDispatchTimeout(timeoutSec int) time.Duration {
 	if timeoutSec < 5 {
 		timeoutSec = 5
@@ -61,6 +76,7 @@ type Scheduler struct {
 	hub                       *hub.Hub
 	jobs                      *jobs.Service
 	patches                   *patches.Service
+	presence                  *remote.Presence
 	notifier                  *notify.Service
 	consoleURL                string
 	lastPatchTick             time.Time
@@ -97,6 +113,21 @@ func New(s *store.Store, h *hub.Hub, j *jobs.Service, p *patches.Service) *Sched
 	return &Scheduler{store: s, hub: h, jobs: j, patches: p,
 		alertRetentionDays: 90, checkResultRetentionDays: 90, notificationRetentionDays: 90,
 		auditRetentionDays: 90}
+}
+
+// WithPresence attaches the live in-memory remote viewer registry so automatic
+// patch reboots never interrupt active desktop, terminal, or file sessions
+// whose short-lived pairing ticket has already expired.
+func (s *Scheduler) WithPresence(p *remote.Presence) *Scheduler {
+	s.presence = p
+	return s
+}
+
+func (s *Scheduler) hasLiveNativeRemoteSession(ctx context.Context, agentID string) (bool, error) {
+	if s.presence != nil && len(s.presence.ForAgent(agentID)) > 0 {
+		return true, nil
+	}
+	return s.store.HasLiveNativeRemoteSession(ctx, agentID)
 }
 
 // WithAuditRetention bounds the machine-written audit entries. Unlike the
@@ -208,9 +239,9 @@ func (s *Scheduler) tick(ctx context.Context) {
 		if purged, err := s.store.PurgeMonitoringData(ctx, now, s.alertRetentionDays,
 			s.checkResultRetentionDays, s.notificationRetentionDays); err != nil {
 			s.recordError("monitoring retention", err)
-		} else if purged.Alerts+purged.Results+purged.Executions+purged.Notifications+purged.Suppressions > 0 {
-			log.Printf("scheduler: retention purged alerts=%d results=%d executions=%d notifications=%d suppressions=%d",
-				purged.Alerts, purged.Results, purged.Executions, purged.Notifications, purged.Suppressions)
+		} else if purged.Alerts+purged.Results+purged.Executions+purged.Notifications+purged.Suppressions+purged.PatchResults > 0 {
+			log.Printf("scheduler: retention purged alerts=%d results=%d executions=%d notifications=%d suppressions=%d patch_results=%d",
+				purged.Alerts, purged.Results, purged.Executions, purged.Notifications, purged.Suppressions, purged.PatchResults)
 		}
 		// Only the machine-written entries. What a person did is kept whatever
 		// its age — that record is why the log exists, and it is small.
@@ -249,11 +280,11 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 	due, _ := s.store.PatchScanDue(ctx, patchScanInterval)
 	for _, id := range due {
 		if s.hub.IsOnline(id) {
-			s.patches.DispatchScan(id)
+			_, _ = s.patches.DispatchScan(ctx, id, false)
 		}
 	}
 	pendingReboot := map[string]bool{}
-	if ids, err := s.store.RebootPendingAgents(ctx); err == nil {
+	if ids, err := s.store.RebootEligibleAgents(ctx); err == nil {
 		for _, id := range ids {
 			pendingReboot[id] = true
 		}
@@ -279,17 +310,22 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 		if !open {
 			continue
 		}
-		if ids, _ := s.store.ApprovedIdentifiers(ctx, a.ID); len(ids) > 0 {
+		ids, err := s.store.ApprovedIdentifiers(ctx, a.ID)
+		if err != nil {
+			log.Printf("patch approved identifiers %s: %v", a.ID, err)
+			continue
+		}
+		if len(ids) > 0 {
 			if err := s.patches.DispatchInstall(ctx, a.ID, nil); err != nil {
 				log.Printf("patch install %s: %v", a.ID, err)
 			}
 		} else if rebootAllowed && pendingReboot[a.ID] {
-			// Nothing left to install; clear a pending reboot inside the window.
-			live, err := s.store.HasLiveNativeRemoteSession(ctx, a.ID)
+			// Nothing left to install; request a freshly observed pending reboot.
+			live, err := s.hasLiveNativeRemoteSession(ctx, a.ID)
 			if err != nil || live {
 				continue // never interrupt an operator's active remote session automatically
 			}
-			if err := s.patches.DispatchReboot(ctx, a.ID, 60); err != nil {
+			if err := s.patches.DispatchAutomaticReboot(ctx, a.ID, 60); err != nil {
 				log.Printf("patch reboot %s: %v", a.ID, err)
 			}
 		}
@@ -442,7 +478,7 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 			s.recordError("read last check result "+c.ID, err)
 			continue
 		}
-		if !last.IsZero() && now.Sub(last) < time.Duration(c.IntervalSec)*time.Second {
+		if !checkDue(last, now, c.IntervalSec) {
 			continue
 		}
 		execution, created, err := s.store.CreateCheckExecution(ctx, c.ID, agentID, now,
@@ -515,6 +551,8 @@ func (s *Scheduler) dispatchTasks(ctx context.Context, agentID string, siteID, c
 // repeats runs once.
 func (s *Scheduler) taskDue(t *models.Task, last, now time.Time) bool {
 	switch t.ScheduleKind {
+	case models.ScheduleCheckFailure:
+		return false // runs when a linked check fails (runCheckFailureTasks)
 	case models.ScheduleDaily:
 		loc := models.ScheduleLocation(t.Timezone)
 		local := now.In(loc)
@@ -670,7 +708,7 @@ func (s *Scheduler) applyCheckState(ctx context.Context, check *models.Check, ag
 				return err
 			}
 		}
-		return nil
+		return s.runCheckFailureTasks(ctx, check, aid, state, &transition.Alert)
 	case models.CheckPassing:
 		if state.ConsecutiveSuccesses < check.RecoveryCount {
 			return nil

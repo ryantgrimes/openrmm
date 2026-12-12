@@ -43,6 +43,27 @@ func (tc ToolContext) proposalActor() string {
 	return "ai:" + tc.Actor
 }
 
+// auditProposal records a proposal the assistant created, as job.propose does
+// for a job: the actor is the assistant acting for its user ("ai:" + actor),
+// the target the new object. Only its name and shape are recorded; the script
+// or settings stay on the proposal for the reviewer. st is the store the
+// proposal was written with, so inside a transaction the entry commits with it.
+func (tc ToolContext) auditProposal(ctx context.Context, st *store.Store, action, target string, detail map[string]any) {
+	b, _ := json.Marshal(detail)
+	_ = st.AddAudit(ctx, "ai:"+tc.Actor, action, target, b)
+}
+
+// proposalTargetAudit names the one device or policy a proposal applies to.
+func proposalTargetAudit(detail map[string]any, agentID, policyID *string) map[string]any {
+	if agentID != nil {
+		detail["agent_id"] = *agentID
+	}
+	if policyID != nil {
+		detail["policy_id"] = *policyID
+	}
+	return detail
+}
+
 // targetOwner resolves the agent_id / policy_id pair every task and check
 // carries, enforcing both the "exactly one" rule and the caller's access scope.
 // A policy is the dangerous target: it reaches every machine assigned to it, so
@@ -126,6 +147,11 @@ type proposedTaskArgs struct {
 	RunAtMinutes []int                     `json:"run_at_minutes"`
 	Timezone     string                    `json:"timezone"`
 	TimeoutSec   models.OptionalTimeoutSec `json:"timeout_sec"`
+	// on_check_failure only (propose_task): the checks it runs for.
+	TriggerCheckIDs    []string `json:"trigger_check_ids"`
+	TriggerOnWarning   bool     `json:"trigger_on_warning"`
+	TriggerCooldownSec int      `json:"trigger_cooldown_sec"`
+	TriggerMaxRuns     int      `json:"trigger_max_runs"`
 }
 
 // task builds the proposed task, switched off and attributed, through the
@@ -150,6 +176,8 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 		ScheduleKind: in.ScheduleKind, IntervalSec: in.IntervalSec,
 		RunAtMinute: in.RunAtMinute, DaysOfWeek: in.DaysOfWeek, RunAtMinutes: in.RunAtMinutes,
 		Timezone: in.Timezone, TimeoutSec: timeoutSec,
+		TriggerCheckIDs: in.TriggerCheckIDs, TriggerOnWarning: in.TriggerOnWarning,
+		TriggerCooldownSec: in.TriggerCooldownSec, TriggerMaxRuns: in.TriggerMaxRuns,
 		// Not negotiable, and not a default the model can override: the schema
 		// itself refuses an enabled proposal that nobody has reviewed.
 		Enabled:    false,
@@ -173,6 +201,9 @@ func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, err
 	}
+	if in.ScheduleKind == models.ScheduleCheckFailure {
+		return proposeCheckFailureTask(ctx, tc, in.AgentID, in.PolicyID, in.proposedTaskArgs)
+	}
 	agentID, policyID, err := tc.targetOwner(ctx, in.AgentID, in.PolicyID)
 	if err != nil {
 		return nil, err
@@ -187,8 +218,14 @@ func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 	var out *models.Task
 	err = tc.writeTargetProposal(ctx, policyID, func(st *store.Store) error {
 		saved, err := st.CreateTask(ctx, t)
+		if err != nil {
+			return err
+		}
 		out = saved
-		return err
+		tc.auditProposal(ctx, st, "task.propose", saved.ID, proposalTargetAudit(map[string]any{
+			"name": saved.Name, "shell": saved.Shell, "schedule_kind": saved.ScheduleKind, "timeout_sec": saved.TimeoutSec,
+		}, agentID, policyID))
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -270,8 +307,14 @@ func proposeCheck(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 	var out *models.Check
 	err = tc.writeTargetProposal(ctx, policyID, func(st *store.Store) error {
 		saved, err := st.CreateCheck(ctx, c)
+		if err != nil {
+			return err
+		}
 		out = saved
-		return err
+		tc.auditProposal(ctx, st, "check.propose", saved.ID, proposalTargetAudit(map[string]any{
+			"name": saved.Name, "type": saved.Type, "interval_sec": saved.IntervalSec,
+		}, agentID, policyID))
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -434,6 +477,9 @@ func proposePolicy(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 	}
 	placeholder := "proposal"
 	for i, ta := range in.Tasks {
+		if ta.ScheduleKind == models.ScheduleCheckFailure {
+			return nil, fmt.Errorf("task %d: a policy cannot carry a task that runs on check failure; propose it on its own with propose_task", i+1)
+		}
 		t, err := ta.task(tc)
 		if err != nil {
 			return nil, fmt.Errorf("task %d: %w", i+1, err)
@@ -451,6 +497,10 @@ func proposePolicy(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
+	tc.auditProposal(ctx, tc.Store, "policy.propose", review.Policy.ID, map[string]any{
+		"name": review.Policy.Name, "scopes": len(review.Assignments), "tasks": len(review.Tasks),
+		"checks": len(review.Checks), "excluded": len(review.Exclusions),
+	})
 	return map[string]any{
 		"id":       review.Policy.ID,
 		"kind":     "policy",
@@ -520,6 +570,11 @@ func listTasksTool(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 			return nil, err
 		}
 		tasks[i].SingleAgentID, tasks[i].SinglePolicyID = models.SingleTarget(tasks[i].Attachments)
+		if len(tasks[i].TriggerCheckIDs) > 0 && tc.ScopeUserID != "" {
+			if tasks[i].TriggerCheckIDs, err = tc.visibleTriggerCheckIDs(ctx, tasks[i].TriggerCheckIDs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return tasks, nil
 }

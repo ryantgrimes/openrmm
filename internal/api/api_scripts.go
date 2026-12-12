@@ -214,6 +214,7 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.RegisterScriptCategory(r.Context(), out.Category)
+	s.auditConfig(r, "script.create", out.ID, scriptAuditDetail(out))
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -284,6 +285,9 @@ func (s *Server) updateScriptFields(w http.ResponseWriter, r *http.Request, regi
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	if changed := changedFieldNames(scriptAuditFields(existing, out)); len(changed) > 0 {
+		s.auditConfig(r, "script.update", out.ID, map[string]any{"name": out.Name, "changed": changed})
+	}
 	if registerCategory {
 		s.store.RegisterScriptCategory(r.Context(), out.Category)
 	}
@@ -294,10 +298,19 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUnrestricted(w, r, "the global script library") {
 		return
 	}
-	if err := s.store.DeleteScript(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	// A script that does not exist is a 404, as for every other delete, and
+	// leaves no entry: the trail records what was removed, not what was asked.
+	sc, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	if err := s.store.DeleteScript(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditConfig(r, "script.delete", id, map[string]any{"name": sc.Name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

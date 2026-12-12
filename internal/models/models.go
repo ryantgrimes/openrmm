@@ -55,6 +55,12 @@ const MinAgentVersionAutonomy = "0.10.0"
 // script without them.
 const MinAgentVersionScriptVars = "0.11.0"
 
+// MinAgentVersionCheckVars is the first agent whose varEnv accepts the
+// RMM_CHECK_* and RMM_ALERT_ID built-ins (and the raised total variable cap).
+// Older agents reject any RMM_* name outside the original six device built-ins,
+// so the server withholds check built-ins from agents below this version.
+const MinAgentVersionCheckVars = "0.14.0"
+
 // Supported script shells.
 const (
 	ShellBash       = "bash"
@@ -137,6 +143,18 @@ func parseVersion(v string) ([3]int, bool) {
 
 // Agent is a managed endpoint.
 type Agent struct {
+	// RebootStatus is the last OS observation; pending is retained across unknown
+	// reports. CheckedAt and RebootObservationFresh make stale/legacy data visible
+	// rather than healthy, without depending on browser clock accuracy.
+	RebootPending          bool       `json:"reboot_pending"`
+	RebootStatus           string     `json:"reboot_status"`
+	RebootReason           string     `json:"reboot_reason"`
+	RebootCheckedAt        *time.Time `json:"reboot_checked_at,omitempty"`
+	RebootObservationFresh *bool      `json:"reboot_observation_fresh,omitempty"`
+	RebootPendingSince     *time.Time `json:"reboot_pending_since,omitempty"`
+	RebootRequestedAt      *time.Time `json:"reboot_requested_at,omitempty"`
+	RebootObservedAt       *time.Time `json:"reboot_observed_at,omitempty"`
+
 	// MonitoringScopeSince is a server-side provenance marker, never client input.
 	MonitoringScopeSince time.Time `json:"-"`
 	ID                   string    `json:"id"`
@@ -333,6 +351,11 @@ type Job struct {
 	// Variables are the script-variable names snapshotted when the job was
 	// created. The values are not stored on the job.
 	Variables []string `json:"variables,omitempty"`
+	// RequiresCheckVars marks a job started by an on_check_failure task.
+	// At dispatch, if its task_check_runs row is gone (for example, deleted
+	// while the device was offline), dispatch fails closed instead of running
+	// the remediation without its check context.
+	RequiresCheckVars bool `json:"-"`
 }
 
 // EnrollToken authorizes a new agent to register.

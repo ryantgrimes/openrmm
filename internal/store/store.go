@@ -104,23 +104,27 @@ func (s *Store) SetAgentSite(ctx context.Context, id string, siteID *string) err
 
 func scanAgent(row pgx.Row) (*models.Agent, error) {
 	var a models.Agent
+	var rebootFresh bool
 	err := row.Scan(&a.ID, &a.Hostname, &a.Description, &a.Note, &a.OS, &a.Arch, &a.Version, &a.Status,
 		&a.SiteID, &a.GroupID, &a.Tags, &a.MeshID, &a.LastSeen, &a.RevokedAt, &a.CreatedAt, &a.EnrollTokenID, &a.MonitoringScopeSince,
 		&a.OSRole, &a.RoleOverride, &a.LoggedInUser, &a.LoggedInUserSince, &a.LastLoggedInUser, &a.LastLoggedInUserAt, &a.LastBootAt,
 		&a.DevicePublicKey, &a.DeviceKeyIssue, &a.PendingDevicePublicKey, &a.DeviceKeyIssueSince, &a.DeviceKeyIssueSeenAt,
 		&a.DeviceKeyIssueIP, &a.DeviceKeyIssueVersion, &a.DeviceKeyIssueCount, &a.DeviceKeyChangedAt, &a.DeviceKeyChangedBy,
-		&a.ReportedHostname, &a.ComputerName)
+		&a.ReportedHostname, &a.ComputerName,
+		&a.RebootPending, &a.RebootStatus, &a.RebootReason, &a.RebootCheckedAt, &a.RebootPendingSince,
+		&a.RebootRequestedAt, &a.RebootObservedAt, &rebootFresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	a.RebootObservationFresh = &rebootFresh
 	a.Role = models.EffectiveRole(a.OSRole, a.RoleOverride)
 	return &a, nil
 }
 
-const agentCols = `id, hostname, description, note, os, arch, version, status, site_id, group_id, tags, mesh_id, last_seen, revoked_at, created_at, enroll_token_id, monitoring_scope_since, os_role, role_override, logged_in_user, logged_in_user_since, last_logged_in_user, last_logged_in_user_at, last_boot_at, device_public_key, device_key_issue, pending_device_public_key, device_key_issue_since, device_key_issue_seen_at, device_key_issue_ip, device_key_issue_version, device_key_issue_count, device_key_changed_at, device_key_changed_by, reported_hostname, computer_name`
+const agentCols = `id, hostname, description, note, os, arch, version, status, site_id, group_id, tags, mesh_id, last_seen, revoked_at, created_at, enroll_token_id, monitoring_scope_since, os_role, role_override, logged_in_user, logged_in_user_since, last_logged_in_user, last_logged_in_user_at, last_boot_at, device_public_key, device_key_issue, pending_device_public_key, device_key_issue_since, device_key_issue_seen_at, device_key_issue_ip, device_key_issue_version, device_key_issue_count, device_key_changed_at, device_key_changed_by, reported_hostname, computer_name, reboot_pending, reboot_status, reboot_reason, reboot_checked_at, reboot_pending_since, reboot_requested_at, reboot_observed_at, (status = 'online' AND reboot_checked_at IS NOT NULL AND reboot_checked_at > now() - interval '2 minutes')`
 
 // SetAgentMeta updates the operator-editable identification fields: description
 // (shown in the device list) and note (a private observation, detail-only).
@@ -557,7 +561,7 @@ func (s *Store) APITokenExists(ctx context.Context, hash string) (bool, error) {
 // audited value; the console shows the name and falls back to the id.
 const jobCols = `id, agent_id, type, description, shell, script, timeout_sec, status, requires_approval,
 	created_by, approved_by, task_id, batch_id, exit_code, stdout, stderr, created_at, updated_at,
-	autonomy, script_id, params, variables,
+	autonomy, script_id, params, variables, requires_check_vars,
 	COALESCE((SELECT u.username FROM users u WHERE u.id::text =
 		COALESCE(substring(jobs.created_by from '^(?:ai|mcp):([0-9a-f-]{36})$'), jobs.created_by)), ''),
 	COALESCE((SELECT u.username FROM users u WHERE u.id::text =
@@ -568,7 +572,7 @@ func scanJob(row pgx.Row) (*models.Job, error) {
 	var params, variables []byte
 	err := row.Scan(&j.ID, &j.AgentID, &j.Type, &j.Description, &j.Shell, &j.Script, &j.TimeoutSec, &j.Status,
 		&j.RequiresApproval, &j.CreatedBy, &j.ApprovedBy, &j.TaskID, &j.BatchID, &j.ExitCode, &j.Stdout, &j.Stderr,
-		&j.CreatedAt, &j.UpdatedAt, &j.Autonomy, &j.ScriptID, &params, &variables, &j.CreatedByName, &j.ApprovedByName)
+		&j.CreatedAt, &j.UpdatedAt, &j.Autonomy, &j.ScriptID, &params, &variables, &j.RequiresCheckVars, &j.CreatedByName, &j.ApprovedByName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -608,10 +612,10 @@ func (s *Store) CreateJob(ctx context.Context, j *models.Job) (*models.Job, erro
 	}
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO jobs (id, agent_id, type, description, shell, script, timeout_sec, status, requires_approval, created_by, task_id, batch_id,
-		   approved_by, autonomy, script_id, params, variables)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+		   approved_by, autonomy, script_id, params, variables, requires_check_vars)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		j.ID, j.AgentID, j.Type, j.Description, j.Shell, j.Script, timeoutSec, j.Status, j.RequiresApproval, j.CreatedBy, j.TaskID, j.BatchID,
-		j.ApprovedBy, j.Autonomy, j.ScriptID, jobParamsJSON(j.Params), jobVariablesJSON(j.Variables))
+		j.ApprovedBy, j.Autonomy, j.ScriptID, jobParamsJSON(j.Params), jobVariablesJSON(j.Variables), j.RequiresCheckVars)
 	if err != nil {
 		return nil, err
 	}
@@ -1165,7 +1169,7 @@ func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]models.AuditEnt
 // job.result is also duplicative: the jobs table already holds status,
 // exit_code, stdout and stderr. Deleting the audit copy loses nothing the
 // system does not still have.
-var machineAuditActions = []string{"job.automated", "job.result"}
+var machineAuditActions = []string{"job.automated", "job.result", "task.check_failure_run"}
 
 // minAuditRetentionDays is a floor, not a default. A configured value below it
 // is far more likely to be a mistake — or someone shortening the window on

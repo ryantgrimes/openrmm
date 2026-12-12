@@ -144,7 +144,7 @@ func (s *Server) requireTask(w http.ResponseWriter, r *http.Request, id string, 
 		writeErr(w, httpStatusFor(err), err.Error())
 		return nil, false
 	}
-	if !s.requireAttachments(w, r, t.Attachments, manage) {
+	if !s.requireTaskAccess(w, r, t, manage) {
 		return nil, false
 	}
 	if err := s.redactTask(r, t); err != nil {
@@ -248,6 +248,9 @@ func (s *Server) createCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditServerRule(r, out, "create")
+	if !models.IsServerRule(out.Type) {
+		s.auditConfig(r, "check.create", out.ID, checkAuditDetail(out))
+	}
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -303,6 +306,15 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.auditServerRule(r, out, "update")
 	}
+	if !models.IsServerRule(existing.Type) || !models.IsServerRule(out.Type) {
+		changed := changedFieldNames(checkAuditFields(existing, out))
+		if existing.ProposedBy != "" && existing.ApprovedBy == "" && out.ApprovedBy != "" {
+			changed = withoutField(changed, "enabled")
+		}
+		if len(changed) > 0 {
+			s.auditConfig(r, "check.update", out.ID, map[string]any{"name": out.Name, "type": out.Type, "changed": changed, "enabled": out.Enabled})
+		}
+	}
 	if err := s.redactCheck(r, out); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -325,6 +337,9 @@ func (s *Server) deleteCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditServerRule(r, check, "delete")
+	if !models.IsServerRule(check.Type) {
+		s.auditConfig(r, "check.delete", id, map[string]any{"name": check.Name, "type": check.Type})
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -406,7 +421,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	if s.scopeUserID(r) != "" {
 		f := tasks[:0]
 		for _, t := range tasks {
-			visible, _, err := s.attachmentAccess(r, t.Attachments)
+			visible, _, err := s.taskAccess(r, &t)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
@@ -436,11 +451,20 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	atts, ok := s.requestedAttachments(w, r, t.Attachments, t.SingleAgentID, t.SinglePolicyID)
-	if !ok {
-		return
+	if t.ScheduleKind == models.ScheduleCheckFailure {
+		// It runs where its checks fail, so it takes no targets, and the
+		// checks are what the caller must be allowed to change.
+		if len(t.Attachments) > 0 || t.SingleAgentID != nil || t.SinglePolicyID != nil {
+			writeErr(w, http.StatusBadRequest, "a task that runs on check failure has no targets of its own; it runs where its checks fail")
+			return
+		}
+	} else {
+		atts, ok := s.requestedAttachments(w, r, t.Attachments, t.SingleAgentID, t.SinglePolicyID)
+		if !ok {
+			return
+		}
+		t.Attachments = atts
 	}
-	t.Attachments = atts
 	if t.ScheduleKind == "" {
 		t.ScheduleKind = models.ScheduleInterval
 	}
@@ -454,11 +478,35 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	t.Enabled = enabledDefaultTrue(body)
 	// Provenance is the server's to record: a person's task has none.
 	t.ProposedBy, t.ApprovedBy = "", ""
-	out, err := s.store.CreateTask(r.Context(), &t)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if t.ScheduleKind == models.ScheduleCheckFailure {
+		if !hasPermission(r, models.PermChecksView) {
+			writeErr(w, http.StatusForbidden, "missing permission: "+models.PermChecksView)
+			return
+		}
+		s.configWrite(w, r, func(tx *Server, rec *stepRecorder, r *http.Request) error {
+			if err := tx.store.LockTriggerChecks(r.Context(), t.TriggerCheckIDs, tx.scopeUserID(r) != ""); err != nil {
+				return err
+			}
+			if !tx.requireTriggerChecks(rec, r, t.TriggerCheckIDs) {
+				return errConfigResponse
+			}
+			out, err := tx.store.CreateTask(r.Context(), &t)
+			if err != nil {
+				writeConfigError(rec, err)
+				return errConfigResponse
+			}
+			tx.auditConfig(r, "task.create", out.ID, taskAuditDetail(out))
+			writeJSON(rec, http.StatusCreated, out)
+			return nil
+		})
 		return
 	}
+	out, err := s.store.CreateTask(r.Context(), &t)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	s.auditConfig(r, "task.create", out.ID, taskAuditDetail(out))
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -483,6 +531,13 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The audit compares the stored task before and after, unredacted: the
+	// caller's view can leave out trigger checks it may not see.
+	before, err := s.store.GetTask(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
@@ -494,45 +549,106 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !unchangedTargets(t.Attachments, t.SingleAgentID, t.SinglePolicyID, existing.Attachments) {
-		writeErr(w, http.StatusBadRequest, "change where a task applies through /api/tasks/{id}/attachments")
-		return
+	var opts struct {
+		ClearTargets bool `json:"clear_targets"`
 	}
+	_ = json.Unmarshal(body, &opts)
 	t.ID = id
 	if t.ScheduleKind == "" {
 		t.ScheduleKind = models.ScheduleInterval
+	}
+	clearTargets := opts.ClearTargets && t.ScheduleKind == models.ScheduleCheckFailure && existing.ScheduleKind != models.ScheduleCheckFailure
+	if opts.ClearTargets && !clearTargets {
+		writeErr(w, http.StatusBadRequest, "clear_targets may only be used when switching a task to run on check failure")
+		return
+	}
+	if clearTargets {
+		if len(t.Attachments) > 0 || t.SingleAgentID != nil || t.SinglePolicyID != nil {
+			writeErr(w, http.StatusBadRequest, "a task that runs on check failure has no targets of its own; it runs where its checks fail")
+			return
+		}
+	} else if !unchangedTargets(t.Attachments, t.SingleAgentID, t.SinglePolicyID, existing.Attachments) {
+		writeErr(w, http.StatusBadRequest, "change where a task applies through /api/tasks/{id}/attachments")
+		return
+	}
+	keepTriggerFields(body, &t, existing)
+	if t.ScheduleKind == models.ScheduleCheckFailure {
+		t.Attachments = nil
 	}
 	if err := models.ValidateSchedule(&t); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if t.ScheduleKind == models.ScheduleCheckFailure {
+		if err := s.store.LockTriggerChecks(r.Context(), t.TriggerCheckIDs, s.scopeUserID(r) != ""); err != nil {
+			writeConfigError(w, err)
+			return
+		}
+		if !s.requireTriggerChecks(w, r, t.TriggerCheckIDs) {
+			return
+		}
+	}
 	t.ApprovedBy = acceptProposal(r, existing.ProposedBy, existing.ApprovedBy, t.Enabled)
-	if err := s.store.UpdateTask(r.Context(), &t); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	var saveErr error
+	if clearTargets {
+		saveErr = s.store.UpdateTaskClearingTargets(r.Context(), &t)
+	} else {
+		saveErr = s.store.UpdateTask(r.Context(), &t)
+	}
+	if saveErr != nil {
+		if errors.Is(saveErr, store.ErrConfigBusy) {
+			writeConfigError(w, saveErr)
+			return
+		}
+		status := httpStatusFor(saveErr)
+		if status == http.StatusBadRequest {
+			status = http.StatusInternalServerError
+		}
+		writeErr(w, status, saveErr.Error())
 		return
 	}
-	if existing.ProposedBy != "" && existing.ApprovedBy == "" && t.ApprovedBy != "" {
+	approved := existing.ProposedBy != "" && existing.ApprovedBy == "" && t.ApprovedBy != ""
+	if approved {
 		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.approve", id, alertAuditDetail(map[string]any{"name": t.Name, "timeout_sec": t.TimeoutSec}))
+	}
+	var changed []string
+	if after, err := s.store.GetTask(r.Context(), id); err == nil {
+		changed = changedFieldNames(taskAuditFields(before, after))
+	}
+	if approved {
+		changed = withoutField(changed, "enabled")
+	}
+	if clearTargets {
+		changed = append(changed, "targets")
+	}
+	if len(changed) > 0 {
+		s.auditConfig(r, "task.update", id, map[string]any{"name": t.Name, "changed": changed, "enabled": t.Enabled})
 	}
 	s.writeTask(w, r, t.ID, http.StatusOK)
 }
 
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if _, ok := s.requireTask(w, r, id, true); !ok {
+	task, ok := s.requireTask(w, r, id, true)
+	if !ok {
 		return
 	}
 	if err := s.store.DeleteTask(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.auditConfig(r, "task.delete", id, map[string]any{"name": task.Name, "schedule_kind": task.ScheduleKind})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 // taskTargetAgents resolves the agents a task runs on, through every one of its
 // attachments and once each, narrowed to the caller's access scope.
 func (s *Server) taskTargetAgents(r *http.Request, t *models.Task) ([]string, error) {
-	ids, err := s.store.AgentIDsForTask(r.Context(), t.ID)
+	lookup := s.store.AgentIDsForTask
+	if t.ScheduleKind == models.ScheduleCheckFailure {
+		lookup = s.store.AgentIDsForTaskTriggers // where its checks apply
+	}
+	ids, err := lookup(r.Context(), t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -577,6 +693,10 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if t.ProposedBy != "" && t.ApprovedBy == "" {
 		writeErr(w, http.StatusConflict, "this task is a proposal awaiting review; approve it first")
+		return
+	}
+	if t.ScheduleKind == models.ScheduleCheckFailure {
+		writeErr(w, http.StatusConflict, "this task runs when one of its checks fails, on that device; it cannot be run on demand")
 		return
 	}
 	ids, err := s.taskTargetAgents(r, t)

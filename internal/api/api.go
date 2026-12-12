@@ -127,6 +127,17 @@ func New(cfg *config.Config, s *store.Store, h *hub.Hub, j *jobs.Service, rm *re
 	return srv
 }
 
+// Presence exposes the in-memory live remote viewer registry so background
+// subsystems (such as the automatic patch reboot scheduler) share the same view.
+func (s *Server) Presence() *remote.Presence { return s.presence }
+
+func (s *Server) hasLiveNativeRemoteSession(ctx context.Context, agentID string) (bool, error) {
+	if s.presence != nil && len(s.presence.ForAgent(agentID)) > 0 {
+		return true, nil
+	}
+	return s.store.HasLiveNativeRemoteSession(ctx, agentID)
+}
+
 func (s *Server) lockAgentLifecycle(agentID string) func() {
 	value, _ := s.agentLifecycle.LoadOrStore(agentID, &sync.Mutex{})
 	mu := value.(*sync.Mutex)
@@ -270,6 +281,13 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermClientsManage)).Post("/groups", s.createGroup)
 		r.With(s.requirePermission(models.PermClientsManage)).Patch("/groups/{id}", s.renameGroup)
 		r.With(s.requirePermission(models.PermClientsManage)).Delete("/groups/{id}", s.deleteGroup)
+		routingPerms := []func(http.Handler) http.Handler{s.requirePermission(models.PermClientsManage), s.requirePermission(models.PermAlertsManage)}
+		r.With(routingPerms...).Get("/clients/{id}/notification-routing", s.getNotificationRouting(models.ScopeClient))
+		r.With(routingPerms...).Put("/clients/{id}/notification-routing", s.putNotificationRouting(models.ScopeClient))
+		r.With(routingPerms...).Get("/clients/{id}/notification-routing/recipients", s.notificationRouteRecipientOptions(models.ScopeClient))
+		r.With(routingPerms...).Get("/sites/{id}/notification-routing", s.getNotificationRouting(models.ScopeSite))
+		r.With(routingPerms...).Put("/sites/{id}/notification-routing", s.putNotificationRouting(models.ScopeSite))
+		r.With(routingPerms...).Get("/sites/{id}/notification-routing/recipients", s.notificationRouteRecipientOptions(models.ScopeSite))
 		r.With(s.requirePermission(models.PermClientsManage)).Post("/clients", s.createClient)
 		r.With(s.requirePermission(models.PermClientsManage)).Patch("/clients/{id}", s.updateClient)
 		r.With(s.requirePermission(models.PermClientsManage)).Delete("/clients/{id}", s.deleteClient)
@@ -424,6 +442,7 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermPatchesView)).Get("/devices/{id}/patches", s.listDevicePatches)
 		r.With(s.requirePermission(models.PermPatchesView)).Get("/patches", s.listPatchCatalog)
 		r.With(s.requirePermission(models.PermPatchesManage)).Post("/devices/{id}/patches/scan", s.scanDevicePatches)
+		r.With(s.requirePermission(models.PermPatchesManage)).Post("/patches/scan", s.scanFleetPatches)
 		r.With(s.requirePermission(models.PermPatchesManage)).Post("/devices/{id}/patches/install", s.installDevicePatches)
 		r.With(s.requirePermission(models.PermPatchesManage)).Post("/devices/{id}/reboot", s.rebootDevice)
 		r.With(s.requirePermission(models.PermPatchesManage)).Post("/patches/{id}/approve", s.approvePatch)
@@ -444,6 +463,9 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermReportsView)).Get("/reports/hardware", s.reportHardware)
 		r.With(s.requirePermission(models.PermReportsView)).Get("/reports/machines", s.reportMachines)
 		r.With(s.requirePermissionAny(models.PermReportsView, models.PermPatchesView)).Get("/reports/compliance", s.reportCompliance)
+		// The same rows as a CSV download, with its own per-principal budget:
+		// see patchStatusDownloadRateLimit.
+		r.With(s.requirePermissionAny(models.PermReportsView, models.PermPatchesView), s.patchStatusDownloadLimiter()).Get("/reports/compliance/csv", s.downloadPatchStatusReport)
 
 		r.With(s.requirePermission(models.PermAIChatUse)).Get("/chat/sessions", s.listChatSessions)
 		r.With(s.requirePermission(models.PermAIChatUse)).Post("/chat/sessions", s.createChatSession)
