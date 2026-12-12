@@ -40,7 +40,10 @@ const checkTimeoutGrace = 30 * time.Second
 // checkDueSlack absorbs the small difference between two ticks' clocks (each
 // tick reads the time after listing agents), so a check whose interval is a
 // multiple of the 30-second tick runs on that tick and not one tick later.
-const checkDueSlack = 2 * time.Second
+// It stays under a second: intervals are whole seconds, so one that is not a
+// multiple of the tick is at least a second past the tick before it and is
+// never run early.
+const checkDueSlack = 500 * time.Millisecond
 
 // checkDue reports whether a check last dispatched at last is due at now. An
 // interval that is not a multiple of the tick runs on the first tick after it.
