@@ -249,7 +249,9 @@ never in CMD; see [Script variables](25-script-variables.md).
 **Where runs show.** Each start, refusal over the limit or failure to start is
 an event on the alert's timeline (`task_run`, with a link to the job) and an
 audit entry `task.check_failure_run` written by `scheduler`, marked
-`"automatic": true`. Run history is kept in `task_check_runs`.
+`"automatic": true`. Like the other machine-written entries it is removed after
+`RMM_AUDIT_RETENTION_DAYS` (see [Retention](07-guardrails-security.md#retention)).
+Run history is kept in `task_check_runs`.
 
 **Access.** Who may see and change the task follows from its checks, as it
 would from a task's own targets: a restricted user sees it when one of its

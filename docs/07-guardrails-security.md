@@ -137,8 +137,9 @@ username, because the account itself is gone.
 
 ### Retention
 
-Only the **machine-written** entries are ever purged: `job.automated` and
-`job.result`. Everything a person did is kept regardless of age.
+Only the **machine-written** entries are ever purged: `job.automated`,
+`job.result` and `task.check_failure_run`. Everything a person did, and every
+proposal the assistant made, is kept regardless of age.
 
 The split is by what an entry *is*, not by when it happened, because the two
 kinds have nothing in common but a table. The human record — who approved a
@@ -146,11 +147,13 @@ script, who changed a scope, who moved mail delivery — is the reason the log
 exists, and it is small: measured on a real instance, an audit row costs 550
 bytes with its index.
 
-The other two are telemetry, and they scale with the fleet rather than with the
-number of people. `job.automated` is one row per scheduled task, per device, per
+The machine entries are telemetry, and they scale with the fleet rather than
+with the number of people. `job.automated` is one row per scheduled task, per device, per
 run: a tenant with 200 devices and three hourly tasks writes 14,400 a day, about
 2.9 GB a year, and `job.result` doubles it. `job.result` is also duplicative —
 the `jobs` table already holds status, exit code, stdout and stderr.
+`task.check_failure_run` is one row per alert that a task linked to a check
+decided on, and `task_check_runs` keeps the same decision.
 
 `RMM_AUDIT_RETENTION_DAYS` (default 90) sets the window. **0 disables the purge
 entirely**, unlike the monitoring knobs which replace zero with a default: an

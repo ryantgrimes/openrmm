@@ -196,9 +196,9 @@ type Config struct {
 	CheckResultRetentionDays  int
 	NotificationRetentionDays int
 	// AuditRetentionDays bounds only the MACHINE-written audit entries
-	// (job.automated, job.result). Everything a person did is kept regardless of
-	// age — that record is the reason the log exists, and it is small. 0 keeps
-	// even the machine entries forever.
+	// (job.automated, job.result, task.check_failure_run). Everything a person
+	// did is kept regardless of age — that record is the reason the log
+	// exists, and it is small. 0 keeps even the machine entries forever.
 	AuditRetentionDays int
 
 	// Sign in through an external identity provider (OpenID Connect). Off by
