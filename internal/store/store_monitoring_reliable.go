@@ -180,15 +180,20 @@ func (s *Store) GetCheckState(ctx context.Context, checkID, agentID string) (*mo
 		FROM check_states WHERE check_id=$1 AND agent_id=$2`, checkID, agentID))
 }
 
-// LastCheckActivity is the scheduler cadence anchor. Dispatch time is included
-// so a timeout on a five-minute check does not cause an immediate extra run
-// merely because no result row was produced.
+// LastCheckActivity is the scheduler cadence anchor: the last dispatch, so the
+// interval runs from one dispatch to the next. The result's arrival time is
+// not used, because it is always a little later than its dispatch and would
+// push every run to the following scheduler tick (a 60-second check ran every
+// 90 seconds). A dispatch that timed out still counts, so a timeout does not
+// cause an immediate extra run. Results recorded before check executions
+// existed have no dispatch, so their time is the anchor only when there is
+// none.
 func (s *Store) LastCheckActivity(ctx context.Context, checkID, agentID string) (time.Time, error) {
 	var at *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT GREATEST(
-		(SELECT max(ran_at) FROM check_results WHERE check_id=$1 AND agent_id=$2),
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(
 		(SELECT max(dispatched_at) FROM check_executions
-		 WHERE check_id=$1 AND agent_id=$2 AND status<>'canceled')
+		 WHERE check_id=$1 AND agent_id=$2 AND status<>'canceled'),
+		(SELECT max(ran_at) FROM check_results WHERE check_id=$1 AND agent_id=$2)
 	)`, checkID, agentID).Scan(&at)
 	if err != nil || at == nil {
 		return time.Time{}, err

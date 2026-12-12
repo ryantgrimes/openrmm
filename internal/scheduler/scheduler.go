@@ -37,6 +37,20 @@ const checkTimeoutGrace = 30 * time.Second
 
 // checkDispatchTimeout is the execution deadline: the check's timeout plus
 // checkTimeoutGrace. The agent still stops the check at timeout_sec.
+// checkDueSlack absorbs the small difference between two ticks' clocks (each
+// tick reads the time after listing agents), so a check whose interval is a
+// multiple of the 30-second tick runs on that tick and not one tick later.
+// It stays under a second: intervals are whole seconds, so one that is not a
+// multiple of the tick is at least a second past the tick before it and is
+// never run early.
+const checkDueSlack = 500 * time.Millisecond
+
+// checkDue reports whether a check last dispatched at last is due at now. An
+// interval that is not a multiple of the tick runs on the first tick after it.
+func checkDue(last, now time.Time, intervalSec int) bool {
+	return last.IsZero() || now.Sub(last)+checkDueSlack >= time.Duration(intervalSec)*time.Second
+}
+
 func checkDispatchTimeout(timeoutSec int) time.Duration {
 	if timeoutSec < 5 {
 		timeoutSec = 5
@@ -464,7 +478,7 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 			s.recordError("read last check result "+c.ID, err)
 			continue
 		}
-		if !last.IsZero() && now.Sub(last) < time.Duration(c.IntervalSec)*time.Second {
+		if !checkDue(last, now, c.IntervalSec) {
 			continue
 		}
 		execution, created, err := s.store.CreateCheckExecution(ctx, c.ID, agentID, now,
