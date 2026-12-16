@@ -2857,6 +2857,8 @@ function ConfigPanel() {
       allow_unapproved: !!(c.jobs ? c.jobs.allow_unapproved : c.server?.allow_unapproved_jobs),
       // An older server has no option and names every Mac by its hostname.
       macos_name: c.devices?.macos_name || 'hostname',
+      // An older server has no option and runs nothing as a device enrols.
+      on_enroll: !!c.devices?.on_enroll,
     });
   }, [c]);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -2868,7 +2870,7 @@ function ConfigPanel() {
         ai: { provider: form.ai_provider, base_url: form.ai_base_url, model: form.ai_model, api_key: form.ai_api_key, autonomy_paused: form.autonomy_paused },
         remote: { default: form.remote_default, meshcentral_url: form.meshcentral_url, meshcentral_user: form.meshcentral_user, meshcentral_token_key: form.meshcentral_token_key, meshcentral_enabled: form.meshcentral_enabled, meshcentral_match_hostname: form.meshcentral_match_hostname, meshcentral_shared_account: form.meshcentral_shared_account, rustdesk_enabled: form.rustdesk_enabled, guest_access: form.guest_access, e2e_policy: form.e2e_policy },
         jobs: { allow_unapproved: form.allow_unapproved },
-        ...(c.devices ? { devices: { macos_name: form.macos_name } } : {}),
+        ...(c.devices ? { devices: { macos_name: form.macos_name, on_enroll: form.on_enroll } } : {}),
       });
       set('ai_api_key', ''); set('meshcentral_token_key', '');
       toast.success(t('cfg.saved'), t('cfg.savedMsg'));
@@ -2902,6 +2904,9 @@ function ConfigPanel() {
       {c.devices && <Card className="p-4">
         <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="devices" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.devices')}</div></div>
         <Field label={t('cfg.macosName')} hint={t('cfg.macosNameHint')}><Select value={form.macos_name} disabled={!can('settings.manage')} onChange={(e) => set('macos_name', e.target.value)}><option value="hostname">{t('cfg.macosNameHostname')}</option><option value="computer_name">{t('cfg.macosNameComputer')}</option></Select></Field>
+        {/* What a Mac gets the moment it enrols: Homebrew, installed by a job
+            OpenRMM creates for the new agent. Off unless turned on. */}
+        <Field label={t('cfg.onEnrollTasks')} hint={t('cfg.onEnrollTasksHint')}><Select value={form.on_enroll ? 'on' : 'off'} disabled={!can('settings.manage')} onChange={(e) => set('on_enroll', e.target.value === 'on')}><option value="off">{t('cfg.disabled')}</option><option value="on">{t('cfg.enabled')}</option></Select></Field>
       </Card>}
       <RemoteProviderSettings form={form} onChange={set} remote={c.remote} canManage={can('settings.manage')} />
       <Card className="p-4 md:col-span-2">

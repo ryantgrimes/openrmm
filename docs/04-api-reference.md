@@ -394,7 +394,8 @@ Present only when SSO is configured (`RMM_OIDC_*`); see
     "allow_unapproved": false
   },
   "devices": {
-    "macos_name": "hostname"
+    "macos_name": "hostname",
+    "on_enroll": false
   }
 }
 ```
@@ -445,6 +446,44 @@ Mac gets a Computer Name. Device search matches
 either name. Opening a device in MeshCentral by hostname always uses the
 reported hostname. Any other value is refused with **400**, and each change is
 named in the `config.update` audit entry.
+
+`devices.on_enroll` is the master switch for **on-enrollment tasks**: a task
+whose `schedule_kind` is `on_enroll` carries no schedule and no cadence — it
+runs once, when the device first enrols, and only while this switch is on. The
+enrollment handshake creates one **pre-approved** job per on-enrollment task
+that reaches the new device: reached directly (attached to the device) or
+through a switched-on policy whose assignment reaches it — which is how a
+macOS-targeted policy carries its tasks to new Macs and a Windows-targeted
+one to new Windows machines. The job is created before the agent attaches, so
+it is waiting in the queue when the first connection comes up; the task's own
+`timeout_sec` bounds the job. It is off by default; `RMM_ON_ENROLL=true` only
+sets the starting value, and a saved value wins. Re-authentication of an
+existing device never triggers it. Each change is audited as
+`config.on_enroll` with `{"enabled": …}`, and each job the enrollment creates
+as `device.on_enroll`.
+
+The task's script does the work, so it should be idempotent: the same script
+re-run on a machine that already has what it installs should be a no-op.
+A common use is bootstrapping new Macs with Homebrew — the agent is a root
+service, so the official installer needs no prompt and picks `/opt/homebrew`
+on Apple Silicon or `/usr/local` on Intel; hand the install to the console
+user afterwards (brew will not install as root, and Terminal runs as that
+user) and put `brew shellenv` in their `.zprofile`:
+
+```bash
+#!/bin/bash
+set -euo pipefail
+export NONINTERACTIVE=1
+export HOMEBREW_NO_AUTO_UPDATE=1
+for p in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+  if [ -x "$p" ]; then echo "Homebrew already installed; nothing to do."; exit 0; fi
+done
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+The Windows side of the same mechanism is a task attached to a
+Windows-targeted policy — for example `winget install …` lines, or a script
+that pulls a software list — running as the agent's SYSTEM service.
 
 `ai.autonomy_paused` stops everything the AI and MCP do without approval, for
 every role at once, the administrator included; roles keep their permissions for

@@ -52,6 +52,12 @@ const (
 	// the OS reports (models.MacOSNameHostname, the default) or by the Computer
 	// Name set on the Mac (models.MacOSNameComputerName).
 	KeyDevicesMacOSName = "devices.macos_name"
+	// KeyDevicesOnEnroll runs the on-enrollment tasks attached to a device (or
+	// to a switched-on policy that reaches it) the moment it enrols: each
+	// schedule_kind=on_enroll task creates one pre-approved job on the new
+	// agent. Off unless an administrator turns it on; RMM_ON_ENROLL only sets
+	// the value an instance starts with.
+	KeyDevicesOnEnroll = "devices.on_enroll"
 )
 
 var publicKeys = map[string]bool{
@@ -70,6 +76,7 @@ var publicKeys = map[string]bool{
 	KeyAIAutonomyPaused:         true,
 	KeyJobsAllowUnapproved:      true,
 	KeyDevicesMacOSName:         true,
+	KeyDevicesOnEnroll:          true,
 }
 
 // Editable is the effective runtime subset that can be edited from the UI.
@@ -91,6 +98,8 @@ type Editable struct {
 	AIAutonomyPaused         bool
 	JobsAllowUnapproved      bool
 	MacOSNameSource          string
+	// DevicesOnEnroll runs a new device's attached on-enrollment tasks.
+	DevicesOnEnroll bool
 }
 
 // FromConfig builds the env-only baseline.
@@ -117,6 +126,7 @@ func FromConfig(cfg *config.Config) Editable {
 		// saves the setting, the stored value wins.
 		JobsAllowUnapproved: cfg.AllowUnapprovedJobs,
 		MacOSNameSource:     models.MacOSNameHostname,
+		DevicesOnEnroll:     cfg.OnEnroll,
 	}
 }
 
@@ -163,7 +173,7 @@ func Effective(ctx context.Context, st *store.Store, cfg *config.Config) (Editab
 		}
 		return row.Value, true, nil
 	}
-	for _, key := range []string{KeyAIProvider, KeyAIBaseURL, KeyAIModel, KeyAIAPIKey, KeyRemoteDefaultProvider, KeyMeshCentralURL, KeyMeshCentralUser, KeyMeshCentralTokenKey, KeyMeshCentralEnabled, KeyMeshCentralMatchHostname, KeyMeshCentralSharedAccount, KeyRustDeskEnabled, KeyRemoteGuestAccess, KeyRemoteE2EPolicy, KeyAIAutonomyPaused, KeyJobsAllowUnapproved, KeyDevicesMacOSName} {
+	for _, key := range []string{KeyAIProvider, KeyAIBaseURL, KeyAIModel, KeyAIAPIKey, KeyRemoteDefaultProvider, KeyMeshCentralURL, KeyMeshCentralUser, KeyMeshCentralTokenKey, KeyMeshCentralEnabled, KeyMeshCentralMatchHostname, KeyMeshCentralSharedAccount, KeyRustDeskEnabled, KeyRemoteGuestAccess, KeyRemoteE2EPolicy, KeyAIAutonomyPaused, KeyJobsAllowUnapproved, KeyDevicesMacOSName, KeyDevicesOnEnroll} {
 		v, ok, err := get(key)
 		if err != nil {
 			return out, fmt.Errorf("load %s: %w", key, err)
@@ -210,6 +220,8 @@ func Effective(ctx context.Context, st *store.Store, cfg *config.Config) (Editab
 			if models.ValidMacOSNameSource(v) {
 				out.MacOSNameSource = v
 			}
+		case KeyDevicesOnEnroll:
+			out.DevicesOnEnroll = v == "true"
 		}
 	}
 	return out, nil
@@ -242,6 +254,8 @@ type SaveRequest struct {
 	} `json:"jobs"`
 	Devices struct {
 		MacOSName string `json:"macos_name"` // "" = preserve current
+		// nil = preserve current
+		OnEnroll *bool `json:"on_enroll"`
 	} `json:"devices"`
 }
 
@@ -345,6 +359,10 @@ func Save(ctx context.Context, st *store.Store, cfg *config.Config, in SaveReque
 	if n := strings.TrimSpace(in.Devices.MacOSName); n != "" {
 		macOSName = n
 	}
+	onEnroll := current.DevicesOnEnroll
+	if in.Devices.OnEnroll != nil {
+		onEnroll = *in.Devices.OnEnroll
+	}
 	for _, op := range []struct{ key, value string }{
 		{KeyAIProvider, in.AI.Provider},
 		{KeyAIBaseURL, in.AI.BaseURL},
@@ -361,6 +379,7 @@ func Save(ctx context.Context, st *store.Store, cfg *config.Config, in SaveReque
 		{KeyAIAutonomyPaused, strconv.FormatBool(autonomyPaused)},
 		{KeyJobsAllowUnapproved, strconv.FormatBool(allowUnapproved)},
 		{KeyDevicesMacOSName, macOSName},
+		{KeyDevicesOnEnroll, strconv.FormatBool(onEnroll)},
 	} {
 		if err := writePublic(op.key, op.value); err != nil {
 			return current, err

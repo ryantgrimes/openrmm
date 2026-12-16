@@ -553,6 +553,8 @@ func (s *Scheduler) taskDue(t *models.Task, last, now time.Time) bool {
 	switch t.ScheduleKind {
 	case models.ScheduleCheckFailure:
 		return false // runs when a linked check fails (runCheckFailureTasks)
+	case models.ScheduleOnEnroll:
+		return false // runs once, from the enrollment handshake (onEnrollTasks)
 	case models.ScheduleDaily:
 		loc := models.ScheduleLocation(t.Timezone)
 		local := now.In(loc)

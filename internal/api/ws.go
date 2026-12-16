@@ -205,6 +205,10 @@ func (s *Server) registerAgent(ctx context.Context, reg *protocol.RegisterReq, i
 		detail, _ := json.Marshal(map[string]any{"enroll_token_id": a.EnrollTokenID, "hostname": a.Hostname,
 			"os": a.OS, "arch": a.Arch, "site_id": a.SiteID, "group_id": a.GroupID})
 		_ = s.store.AddAudit(ctx, "agent", "device.enrolled", a.ID, detail)
+		// The enrollment default: a new device's on-enrollment tasks, when
+		// devices.on_enroll is on. Created here, before the agent attaches,
+		// so DispatchPending has them waiting when the connection comes up.
+		s.onEnrollTasks(ctx, a.ID)
 		if a.DevicePublicKey != "" {
 			pinDetail, _ := json.Marshal(map[string]string{"fingerprint": e2e.DisplayFingerprint(a.DevicePublicKey)})
 			_ = s.store.AddAudit(ctx, "agent", "device.e2e_key_pinned", a.ID, pinDetail)

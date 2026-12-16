@@ -176,6 +176,10 @@ func ValidateSchedule(t *Task) error {
 		if t.IntervalSec <= 0 {
 			return fmt.Errorf("interval_sec must be positive")
 		}
+	case ScheduleOnEnroll:
+		// No interval, no time of day: it runs once, when the device enrols.
+		// Nothing else to check; the enrollment hook picks it up.
+		return nil
 	case ScheduleDaily:
 		if t.RunAtMinute < 0 || t.RunAtMinute > 1439 {
 			return fmt.Errorf("run_at_minute out of range")

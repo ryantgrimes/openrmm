@@ -6,6 +6,22 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **On-enrollment tasks: bootstrap a device the moment it joins.** A new task
+  schedule kind `on_enroll` and a new `devices.on_enroll` switch (Settings ▸
+  Configuration ▸ Devices, `RMM_ON_ENROLL` for the starting value, off by
+  default): when the switch is on, a device's first registration with the
+  server creates one pre-approved job on it for every enabled `on_enroll` task
+  that reaches it — attached directly, or through a switched-on policy that
+  targets its operating system. That is how a macOS-targeted policy puts
+  Homebrew on every new Mac and a Windows-targeted one bootstraps new Windows
+  machines. The jobs are created before the agent attaches, so they are
+  already queued when the first connection comes up; the task's own
+  `timeout_sec` bounds each one, and re-authentication of an existing device
+  never triggers the tasks. The switch is audited as `config.on_enroll` and
+  each job as `device.on_enroll`.
+
 ## [0.14.1] - 2026-12-14
 
 ### Added

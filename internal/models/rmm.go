@@ -62,6 +62,12 @@ const (
 	ScheduleInterval = "interval"
 	ScheduleDaily    = "daily"
 	ScheduleWeekly   = "weekly"
+	// ScheduleOnEnroll has no schedule and no recurring cadence: the task runs
+	// once, on the device's first registration with the server (enrollment), and
+	// only when the devices.on_enroll switch is on. It attaches like every other
+	// task (device or policy, targeted by OS), so a macOS-targeted policy carries
+	// it to new Macs and a Windows one to new Windows machines.
+	ScheduleOnEnroll = "on_enroll"
 	// ScheduleCheckFailure has no schedule and no targets: the task runs on
 	// the device whose linked check failed (TriggerCheckIDs).
 	ScheduleCheckFailure = "on_check_failure"

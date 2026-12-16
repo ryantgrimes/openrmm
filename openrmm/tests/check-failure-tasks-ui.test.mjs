@@ -108,7 +108,7 @@ function editorHarness(task, { defaultPolicyId, can = () => true } = {}) {
 
 test('TaskEditor makes a task that runs on check failure: checks and limits instead of targets and a schedule', async () => {
   const editor = editorHarness(null);
-  assert.deepEqual(editor.kinds(), ['interval', 'daily', 'weekly', 'on_check_failure']);
+  assert.deepEqual(editor.kinds(), ['interval', 'daily', 'weekly', 'on_enroll', 'on_check_failure']);
   assert.equal(editor.picker(), undefined, 'no check picker for a scheduled task');
   editor.pickKind('daily');
   assert.equal(editor.find((n) => n.type === 'TimezoneSelect').length, 1, 'a daily task has a zone');
@@ -216,9 +216,9 @@ test('TaskEditor atomically clears a task\'s targets when switching to on_check_
 });
 
 test('TaskEditor opened in a policy does not offer a new task that runs on check failure', () => {
-  assert.deepEqual(editorHarness(null, { defaultPolicyId: 'p1' }).kinds(), ['interval', 'daily', 'weekly']);
+  assert.deepEqual(editorHarness(null, { defaultPolicyId: 'p1' }).kinds(), ['interval', 'daily', 'weekly', 'on_enroll']);
   const existing = { id: 't4', name: 'Restart Spooler', shell: 'bash', script: 'x', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true, attachments: [] };
-  assert.deepEqual(editorHarness(existing, { defaultPolicyId: 'p1' }).kinds(), ['interval', 'daily', 'weekly', 'on_check_failure'], 'one that already is keeps its kind');
+  assert.deepEqual(editorHarness(existing, { defaultPolicyId: 'p1' }).kinds(), ['interval', 'daily', 'weekly', 'on_enroll', 'on_check_failure'], 'one that already is keeps its kind');
 });
 
 test('TaskEditor lists checks only for a user who may see them', async () => {

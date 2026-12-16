@@ -109,6 +109,7 @@ function checkType(type) {
 // or, for a task that runs on check failure, the checks it runs for when
 // checkNames (id -> name) knows them.
 function taskSchedule(task, checkNames) {
+  if (task.schedule_kind === 'on_enroll') return t('tasks.kind.on_enroll');
   if (task.schedule_kind === 'on_check_failure') {
     const ids = task.trigger_check_ids || [];
     if (ids.length && checkNames && Object.keys(checkNames).length) {
@@ -1252,6 +1253,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
   const [cooldownEdited, setCooldownEdited] = useState(false);
   const [maxRuns, setMaxRuns] = useState(task?.trigger_max_runs || 3);
   const onFailure = kind === 'on_check_failure';
+  const onEnroll = kind === 'on_enroll';
   const checksQ = useQuery(['task-trigger-checks'], () => can('checks.view') ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
   const deviceChecks = (checksQ.data?.checks || []).filter((c) => !SERVER_RULE_TYPES.includes(c.type) && !awaitingReview(c));
   const cooldownNum = Number(cooldownMin), maxRunsNum = Number(maxRuns);
@@ -1273,7 +1275,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
     setBusy(true);
     const sc = scripts.find((s) => s.id === scriptId);
     const cooldownSec = !cooldownEdited && task?.trigger_cooldown_sec ? task.trigger_cooldown_sec : cooldownNum * 60;
-    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: onFailure ? 0 : Number(intervalSec), run_at_minute: onFailure ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec),
+    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: onFailure || onEnroll ? 0 : Number(intervalSec), run_at_minute: onFailure || onEnroll ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec),
       ...(onFailure ? { trigger_check_ids: triggerChecks, trigger_on_warning: onWarning, trigger_cooldown_sec: cooldownSec, trigger_max_runs: maxRunsNum } : { trigger_check_ids: [] }) };
     try {
       // A task that runs on check failure has no targets: when switching from
@@ -1307,8 +1309,9 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
         <Field label={t('tasks.schedule')}>
           <div className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit mb-2">
-            {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-elevated text-ink' : 'text-faint hover:text-muted')}>{l}</button>)}
+            {['interval', 'daily', 'weekly', 'on_enroll', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-elevated text-ink' : 'text-faint hover:text-muted')}>{l}</button>)}
           </div>
+          {kind === 'on_enroll' && <div className="text-[12.5px] text-muted">{t('tasks.onEnrollHint')}</div>}
           {kind === 'interval' && (
             <div className="flex items-center gap-2"><span className="text-[12.5px] text-muted">{t('tasks.everyLabel')}</span><Input type="number" value={Math.round(intervalSec / 60)} onChange={(e) => setIntervalSec(Number(e.target.value) * 60)} className="w-24" /><span className="text-[12.5px] text-muted">{t('tasks.minutes')}</span></div>
           )}

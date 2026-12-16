@@ -132,6 +132,12 @@ type Config struct {
 	// settings.Effective, never here. Default false: every script run requires
 	// approval.
 	AllowUnapprovedJobs bool
+	// OnEnroll (RMM_ON_ENROLL) is only the starting value of the
+	// devices.on_enroll setting, which an administrator changes in Settings;
+	// once saved there, the stored value wins. Read it through
+	// settings.Effective, never here. Default false: a new device's attached
+	// on-enrollment tasks wait until the switch is on.
+	OnEnroll bool
 	// MacOSAdhocBundle offers the ad-hoc macOS remote bundle next to the signed
 	// one in the console's install command (docs/08-remote-access.md). On by
 	// default, for an operator who builds the sidecar without the project's
@@ -373,6 +379,7 @@ func Load() (*Config, error) {
 		AlertsHourlyLimit:          envInt("RMM_ALERTS_HOURLY_LIMIT", 120),
 		MCPAllowedIPs:              splitCSV(os.Getenv("RMM_MCP_ALLOWED_IPS")),
 		AllowUnapprovedJobs:        os.Getenv("RMM_ALLOW_UNAPPROVED_JOBS") == "true",
+		OnEnroll:                   os.Getenv("RMM_ON_ENROLL") == "true",
 		MacOSAdhocBundle:           os.Getenv("RMM_MACOS_ADHOC_BUNDLE") != "false",
 		TrustProxyHeaders:          os.Getenv("RMM_TRUST_PROXY_HEADERS") == "true",
 		AllowLegacyAgentRelay:      os.Getenv("RMM_ALLOW_LEGACY_AGENT_RELAY") == "true",

@@ -169,6 +169,19 @@ Rows waiting for review are badged **AI proposal** in the console. See
 | `daily` | `run_at_minute` (minutes since midnight in `timezone`) | once per day at that time |
 | `weekly` | `days_of_week` (bitmask, bit N = `time.Weekday` N, 0=Sun) + `run_at_minutes[]` | on each selected weekday, at every listed time |
 | `on_check_failure` | `trigger_check_ids[]` + limits (see [Run on check failure](#run-on-check-failure)) | on the device where one of its checks fails, once per alert |
+| `on_enroll` | none | once, on the device's first registration with the server, while `devices.on_enroll` is on |
+
+**On enrollment.** An `on_enroll` task is a bootstrap step, not a recurring
+one: it has no cadence and never runs from the scheduler. When a device
+enrols, the enrollment handshake creates one pre-approved job on it for each
+enabled `on_enroll` task that reaches it — attached directly, or through a
+switched-on policy that targets its operating system. Attach it to a
+macOS-targeted policy and every new Mac arrives with whatever the script
+installs (Homebrew, standard tooling, …); attach a Windows-targeted one and
+new Windows machines are bootstrapped the same way. The script should be
+idempotent, because **Run now** and a re-attach re-run it on purpose. The
+switch and every job it creates are audited (`config.on_enroll`,
+`device.on_enroll`); the task's own `timeout_sec` bounds each job.
 
 **Time zone.** `timezone` is the IANA zone (`America/New_York`, `Europe/Lisbon`,
 `UTC`) that `run_at_minute`, `run_at_minutes` and the weekdays are read in,

@@ -822,6 +822,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		},
 		"devices": map[string]any{
 			"macos_name": eff.MacOSNameSource,
+			"on_enroll":  eff.DevicesOnEnroll,
 		},
 		"server": map[string]any{
 			"version":  serverVersion(s.cfg),
@@ -912,6 +913,12 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		detail, _ := json.Marshal(map[string]any{"enabled": eff.JobsAllowUnapproved})
 		_ = s.store.AddAudit(r.Context(), actorOf(r), "config.unapproved_jobs", "app_settings", detail)
 	}
+	if before.DevicesOnEnroll != eff.DevicesOnEnroll {
+		// Its own entry too: this one decides whether a new device's
+		// on-enrollment tasks run at all, which is worth being able to trace.
+		detail, _ := json.Marshal(map[string]any{"enabled": eff.DevicesOnEnroll})
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "config.on_enroll", "app_settings", detail)
+	}
 
 	changed := changedSettings(before, eff, in)
 	_ = s.store.AddAudit(r.Context(), actorOf(r), "config.update", "app_settings", settings.AuditDetail(changed))
@@ -973,6 +980,7 @@ func changedSettings(before, after settings.Editable, in settings.SaveRequest) [
 	add("ai.autonomy_paused", before.AIAutonomyPaused != after.AIAutonomyPaused)
 	add("jobs.allow_unapproved", before.JobsAllowUnapproved != after.JobsAllowUnapproved)
 	add("devices.macos_name", before.MacOSNameSource != after.MacOSNameSource)
+	add("devices.on_enroll", before.DevicesOnEnroll != after.DevicesOnEnroll)
 	return out
 }
 
